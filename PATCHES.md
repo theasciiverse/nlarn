@@ -1,9 +1,10 @@
 # Asciiverse changes
 
 Upstream: Joachim de Groot's NLarn, github.com/nlarn/nlarn (GPL-3.0-or-later),
-remote `upstream`, branch `master` at `743abac` (2026-10-03): the 0.8.0
-release of 2026-09-05 and 17 commits since (faster path-finding, a better
-field of view, saved games robust against item changes, fixes). Upstream
+remote `upstream`, branch `master` at `fd0913e` (2026-11-14), merged on
+2026-12-06: the 0.8.0 release of 2026-09-05 and 44 commits since (faster
+path-finding, a better field of view, saved games robust against item
+changes and damaged files, crash and hang fixes). Upstream
 calls this 0.8.1 in development; the game shows `0.8.1-g<commit>`. Our
 work is on the `asciiverse` branch. We build NLarn's terminal (ncurses)
 edition; its SDL window edition is not built.
