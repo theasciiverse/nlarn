@@ -1200,14 +1200,17 @@ void monster_deserialize(cJSON *mser, game *g)
     cJSON *obj;
     monster *m = g_malloc0(sizeof(monster));
 
-    m->type = monster_t_value(cJSON_GetObjectItem(mser, "type")->valuestring);
+    const char *type_str = cJSON_GetStringValue(cJSON_GetObjectItem(mser, "type"));
+    m->type = SAVE_ENUM_VALUE(monster_t, MT_MAX, type_str);
     guint oid = cJSON_GetObjectItem(mser, "oid")->valueint;
     m->oid = GUINT_TO_POINTER(oid);
     m->hp_max = cJSON_GetObjectItem(mser, "hp_max")->valueint;
     m->hp = cJSON_GetObjectItem(mser, "hp")->valueint;
-    pos_val(m->pos) = cJSON_GetObjectItem(mser, "pos")->valueint;
+    m->pos = game_load_position(cJSON_GetObjectItem(mser, "pos"),
+                                "position of a monster");
     m->movement = cJSON_GetObjectItem(mser, "movement")->valueint;
-    m->action = monster_action_t_value(cJSON_GetObjectItem(mser, "action")->valuestring);
+    const char *action_str = cJSON_GetStringValue(cJSON_GetObjectItem(mser, "action"));
+    m->action = SAVE_ENUM_VALUE(monster_action_t, G_MAXINT, action_str);
 
     if ((obj = cJSON_GetObjectItem(mser, "eq_weapon")))
         m->eq_weapon = game_item_get(nlarn, GUINT_TO_POINTER(obj->valueint));
@@ -1230,7 +1233,14 @@ void monster_deserialize(cJSON *mser, game *g)
         m->lastseen = obj->valueint;
 
     if ((obj = cJSON_GetObjectItem(mser, "player_pos")))
+    {
         pos_val(m->player_pos) = obj->valueint;
+
+        /* the monster may not know where the player is, but it must not
+           assume the player at a position outside of the map */
+        if (!pos_valid(m->player_pos))
+            m->player_pos = pos_invalid;
+    }
 
     /* inventory */
     if ((obj = cJSON_GetObjectItem(mser, "inventory")))
@@ -1637,8 +1647,8 @@ void monster_level_enter(monster *m, struct map *l)
         how = N_("squeezes past");
         npos = map_find_space_in(l, rect_new_sized(npos, 1), LE_MONSTER, false);
     }
-    else
 
+    /* this also covers the case that no free space has been found */
     if (!map_pos_validate(l, npos, LE_MONSTER, false))
     {
         /* the position somehow isn't valid */
@@ -1812,7 +1822,11 @@ void monster_move(gpointer *oid __attribute__((unused)), monster *m, game *g)
         }
 
         /* ******** if new position has been found - move the monster ********* */
-        if (!pos_identical(m_npos, monster_pos(m)))
+        /* The movement functions may return a position outside of the map,
+           e.g. when a confused monster on the edge of the map stumbles
+           into a random direction. Such a position must not be used to
+           look up anything on the map: the monster does not move. */
+        if (pos_valid(m_npos) && !pos_identical(m_npos, monster_pos(m)))
         {
             /* get the monster's current map */
             map *mmap = monster_map(m);
@@ -1942,6 +1956,26 @@ void monster_polymorph(monster *m, int max_level)
 {
     g_assert (m != NULL);
 
+    /* Collect the monster types the monster may turn into: every type up
+       to the demon lords which has not been genocided and does not exceed
+       the level limit. Picking one of these, instead of rolling the dice
+       until a suitable type shows up, terminates even if there is none. */
+    monster_t candidates[MT_DEMON_PRINCE];
+    guint ncandidates = 0;
+
+    for (monster_t type = 0; type < MT_DEMON_PRINCE; type++)
+    {
+        if (!monster_is_genocided(type)
+                && monster_data[type].level <= max_level)
+        {
+            candidates[ncandidates++] = type;
+        }
+    }
+
+    /* nothing to turn into: the monster remains what it is */
+    if (ncandidates == 0)
+        return;
+
     /* make sure mimics never leave the mimicked item behind */
     if (monster_flags(m, MIMIC) && inv_length(m->inv) > 0)
     {
@@ -1949,12 +1983,7 @@ void monster_polymorph(monster *m, int max_level)
     }
 
     const map_element_t old_elem = monster_map_element(m);
-    do
-    {
-        m->type = rand_1n(MT_DEMON_PRINCE);
-    }
-    while (monster_is_genocided(m->type)
-           || monster_data[m->type].level > max_level);
+    m->type = candidates[rand_0n(ncandidates)];
 
     /* if the new monster can't survive in this terrain, kill it */
     const map_element_t new_elem = monster_map_element(m);
@@ -2350,8 +2379,11 @@ void monster_player_attack(monster *m, player *p)
     case DAM_STEAL_ITEM:
         if (monster_player_rob(m, p, (dam->type == DAM_STEAL_GOLD) ? IT_GOLD : IT_ALL))
         {
-            /* teleport away */
-            monster_pos_set(m, mmap, map_find_space(mmap, LE_MONSTER, false));
+            /* teleport away; the thief stays put if there is no free
+               space on the entire map */
+            position tpos = map_find_space(mmap, LE_MONSTER, false);
+            if (pos_valid(tpos))
+                monster_pos_set(m, mmap, tpos);
         }
 
         damage_free(dam);
@@ -3746,8 +3778,9 @@ static position monster_move_attack(monster *m, struct player *p)
             break;
 
         case LS_ELEVATORDOWN:
-            /* move into the volcano from the town */
-            newmap = MAP_CMAX + 1;
+            /* move into the volcano from the town: the first volcano
+               map follows the last map of the caverns */
+            newmap = MAP_CMAX;
             break;
 
         case LS_ELEVATORUP:
@@ -3921,7 +3954,7 @@ static position monster_move_serve(monster *m, struct player *p)
             case LS_CAVERNS_ENTRY:  newmap = Z(m->pos) + 1; break;
             case LS_STAIRSUP:
             case LS_CAVERNS_EXIT:   newmap = Z(m->pos) - 1; break;
-            case LS_ELEVATORDOWN:   newmap = MAP_CMAX + 1;  break;
+            case LS_ELEVATORDOWN:   newmap = MAP_CMAX;      break;
             case LS_ELEVATORUP:     newmap = 0;             break;
             default:                newmap = Z(m->pos);     break;
             }
@@ -4029,7 +4062,10 @@ static position monster_move_civilian(monster *m, struct player *p)
             /* Ensure that the townsfolk do not loiter in locations
                important for the player. */
             m->player_pos = map_find_space_in(monster_map(m), town, LE_GROUND, false);
-        } while (map_sobject_at(monster_map(m), m->player_pos) != LS_NONE);
+            /* no position is found if the town is entirely crowded; the
+               person then stays put and tries again next turn */
+        } while (pos_valid(m->player_pos)
+                && map_sobject_at(monster_map(m), m->player_pos) != LS_NONE);
     }
 
     if (pos_identical(m->pos, m->player_pos)
@@ -4169,6 +4205,11 @@ inline const char *monster_type_name_art(monster_t type, article_t article,
                                          grammar_case gcase)
 {
     return noun_phrase(_(monster_data[type].name), article, gcase, false, false);
+}
+
+inline int monster_type_level(monster_t type)
+{
+    return monster_data[type].level;
 }
 
 inline int monster_type_ac(monster_t type)

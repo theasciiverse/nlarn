@@ -258,27 +258,30 @@ map *map_deserialize(cJSON *mser)
         {
             cJSON *tile = cJSON_GetArrayItem(grid, x + (y * MAP_MAX_X));
 
-            m->grid[y][x].type =
-                map_tile_t_value(cJSON_GetObjectItem(tile, "type")->valuestring);
+            /* The types are used as indices into the tables of tile,
+               object and trap data, hence only accept known values. */
+            cJSON *obj = cJSON_GetObjectItem(tile, "type");
+            m->grid[y][x].type = SAVE_ENUM_VALUE(map_tile_t, LT_MAX,
+                cJSON_GetStringValue(obj));
 
-            cJSON *obj = cJSON_GetObjectItem(tile, "base_type");
+            obj = cJSON_GetObjectItem(tile, "base_type");
             if (obj != NULL) m->grid[y][x].base_type =
-                map_tile_t_value(obj->valuestring);
+                SAVE_ENUM_VALUE(map_tile_t, LT_MAX, cJSON_GetStringValue(obj));
 
             obj = cJSON_GetObjectItem(tile, "timer");
             if (obj != NULL) m->grid[y][x].timer = obj->valueint;
 
             obj = cJSON_GetObjectItem(tile, "sobject");
             if (obj != NULL) m->grid[y][x].sobject =
-                sobject_t_value(obj->valuestring);
+                SAVE_ENUM_VALUE(sobject_t, LS_MAX, cJSON_GetStringValue(obj));
 
             obj = cJSON_GetObjectItem(tile, "trap");
             if (obj != NULL) m->grid[y][x].trap =
-                trap_t_value(obj->valuestring);
+                SAVE_ENUM_VALUE(trap_t, TT_MAX, cJSON_GetStringValue(obj));
 
             obj = cJSON_GetObjectItem(tile, "spill");
             if (obj != NULL) m->grid[y][x].spill =
-                colour_t_value(obj->valuestring);
+                SAVE_ENUM_VALUE(colour_t, G_MAXINT, cJSON_GetStringValue(obj));
 
             obj = cJSON_GetObjectItem(tile, "spilltime");
             if (obj != NULL) m->grid[y][x].spilltime = obj->valueint;
@@ -469,9 +472,11 @@ bool map_pos_validate(map *m, position pos, map_element_t element,
         int wall_count = 0;
         position p = pos;
 
+        /* the neighbours of a position on the edge of the map are
+           outside of the map; the edge counts as a wall */
         for (Y(p) = Y(pos) -1; Y(p) < Y(pos) + 2; Y(p)++)
             for (X(p) = X(pos) -1; X(p) < X(pos) + 2; X(p)++)
-                if (map_tiletype_at(m, p) == LT_WALL)
+                if (!pos_valid(p) || map_tiletype_at(m, p) == LT_WALL)
                     wall_count++;
 
         if (wall_count < 7)
@@ -496,7 +501,8 @@ bool map_pos_validate(map *m, position pos, map_element_t element,
             for (Y(p) = Y(pos) -1; Y(p) < Y(pos) + 2; Y(p)++)
                 for (X(p) = X(pos) -1; X(p) < X(pos) + 2; X(p)++)
                 {
-                    if (map_sobject_at(m, p) != LS_NONE)
+                    /* there is nothing beyond the edge of the map */
+                    if (pos_valid(p) && map_sobject_at(m, p) != LS_NONE)
                         return false;
                 }
 
@@ -1131,10 +1137,33 @@ void map_timer(map *m)
     } /* for Y(pos) */
 }
 
-wchar_t map_get_door_glyph(map *m, position pos)
+/* Check if there is a door at the given position, which may be outside
+   of the map: the neighbours of a position on the edge of the map are. */
+static bool map_door_at(map *m, position pos)
+{
+    if (!pos_valid(pos))
+        return false;
+
+    const sobject_t so = map_sobject_at(m, pos);
+
+    return (so == LS_CLOSEDDOOR || so == LS_OPENDOOR);
+}
+
+/* Check if a door is enclosed at the given side: by a wall, another door
+   or the edge of the map. */
+static bool map_door_enclosed_at(map *m, position pos)
+{
+    if (!pos_valid(pos))
+        return true;
+
+    return (map_tiletype_at(m, pos) == LT_WALL) || map_door_at(m, pos);
+}
+
+wchar_t map_get_door_glyph(map *m, position pos, sobject_t door)
 {
     g_assert(m != NULL && pos_valid(pos));
 
+    /* these are not on the map for a door on the edge of the map */
     position n = pos_move(pos, GD_NORTH);
     position e = pos_move(pos, GD_EAST);
     position s = pos_move(pos, GD_SOUTH);
@@ -1143,54 +1172,39 @@ wchar_t map_get_door_glyph(map *m, position pos)
     /* some predefined maps have double doors, thus it is
        necessary to check for adjacent doors */
 
-    if (map_sobject_at(m, pos) == LS_CLOSEDDOOR)
+    if (door == LS_CLOSEDDOOR)
     {
         /* #-# */
-        if (((map_tiletype_at(m, e) == LT_WALL)
-             || (map_sobject_at(m, e) == LS_CLOSEDDOOR)
-             || (map_sobject_at(m, e) == LS_OPENDOOR))
-             && ((map_tiletype_at(m, w) == LT_WALL)
-             || (map_sobject_at(m, w) == LS_CLOSEDDOOR)
-             || (map_sobject_at(m, w) == LS_OPENDOOR)))
+        if (map_door_enclosed_at(m, e) && map_door_enclosed_at(m, w))
              return '-';
 
         /* #
          * |
          * # */
-        if (((map_tiletype_at(m, n) == LT_WALL)
-             || (map_sobject_at(m, n) == LS_CLOSEDDOOR)
-             || (map_sobject_at(m, n) == LS_OPENDOOR))
-             && ((map_tiletype_at(m, s) == LT_WALL)
-             || (map_sobject_at(m, s) == LS_CLOSEDDOOR)
-             || (map_sobject_at(m, s) == LS_OPENDOOR)))
+        if (map_door_enclosed_at(m, n) && map_door_enclosed_at(m, s))
             return '|';
-
     }
     else
     {
-    /* #-# */
-    if ((map_sobject_at(m, e) == LS_CLOSEDDOOR)
-         || (map_sobject_at(m, e) == LS_OPENDOOR))
-         return '/';
+        /* #-# */
+        if (map_door_at(m, e))
+            return '/';
 
-    if ((map_sobject_at(m, w) == LS_CLOSEDDOOR)
-         || (map_sobject_at(m, w) == LS_OPENDOOR))
-         return '\\';
+        if (map_door_at(m, w))
+            return '\\';
 
-    /* #
-     * |
-     * # */
-    if ((map_sobject_at(m, s) == LS_CLOSEDDOOR)
-         || (map_sobject_at(m, s) == LS_OPENDOOR))
-        return '\\';
+        /* #
+         * |
+         * # */
+        if (map_door_at(m, s))
+            return '\\';
 
-    if ((map_sobject_at(m, n) == LS_CLOSEDDOOR)
-         || (map_sobject_at(m, n) == LS_OPENDOOR))
-        return '/';
+        if (map_door_at(m, n))
+            return '/';
     }
 
     /* no idea. */
-    return so_get_glyph(map_sobject_at(m, pos));
+    return so_get_glyph(door);
 }
 
 display_cell map_get_tile(map *m, position pos)
@@ -1203,12 +1217,13 @@ display_cell map_get_tile(map *m, position pos)
     if (map_sobject_at(m, pos))
     {
         /* draw stationary objects first */
-        if (map_sobject_at(m, pos) == LS_CLOSEDDOOR || map_sobject_at(m, pos) == LS_OPENDOOR)
-            dc.glyph = map_get_door_glyph(m, pos);
+        sobject_t ms = map_sobject_at(m, pos);
+        if (ms == LS_CLOSEDDOOR || ms == LS_OPENDOOR)
+            dc.glyph = map_get_door_glyph(m, pos, ms);
         else
-            dc.glyph = so_get_glyph(map_sobject_at(m, pos));
+            dc.glyph = so_get_glyph(ms);
 
-        dc.colour = so_get_colour(map_sobject_at(m, pos));
+        dc.colour = so_get_colour(ms);
         dc.reversed = has_items;
     }
     else if (has_items)
@@ -1297,7 +1312,7 @@ static int map_fill_with_stationary_objects(map *m)
     }
 
     /* up to three statues */
-    for (guint i = 0; i < rand_0n(3); i++)
+    for (guint i = 0, i_max = rand_0n(3); i < i_max; i++)
     {
         pos = map_find_space(m, LE_SOBJECT, false);
         if (!pos_valid(pos)) return false;
@@ -1305,7 +1320,7 @@ static int map_fill_with_stationary_objects(map *m)
     }
 
     /* up to three fountains */
-    for (guint i = 0; i < rand_0n(3); i++)
+    for (guint i = 0, i_max = rand_0n(3); i < i_max; i++)
     {
         pos = map_find_space(m, LE_SOBJECT, false);
         if (!pos_valid(pos)) return false;
@@ -1313,7 +1328,7 @@ static int map_fill_with_stationary_objects(map *m)
     }
 
     /* up to two thrones */
-    for (guint i = 0; i < rand_0n(2); i++)
+    for (guint i = 0, i_max = rand_0n(2); i < i_max; i++)
     {
         pos = map_find_space(m, LE_SOBJECT, false);
         if (!pos_valid(pos)) return false;
@@ -1321,7 +1336,7 @@ static int map_fill_with_stationary_objects(map *m)
     }
 
     /* up to two  mirrors */
-    for (guint i = 0; i < rand_0n(2); i++)
+    for (guint i = 0, i_max = rand_0n(2); i < i_max; i++)
     {
         pos = map_find_space(m, LE_SOBJECT, false);
         if (!pos_valid(pos)) return false;
@@ -1342,7 +1357,7 @@ static int map_fill_with_stationary_objects(map *m)
 static void map_fill_with_objects(map *m)
 {
     /* up to two pieces of armour */
-    for (guint i = 0; i <= rand_0n(2); i++)
+    for (guint i = 0, i_max = rand_0n(2); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_ARMOUR, m->nlevel));
     }
@@ -1350,37 +1365,38 @@ static void map_fill_with_objects(map *m)
     /* up to two amulets on levels > 5 */
     if (m->nlevel > 5)
     {
-        for (guint i = 0; i <= rand_0n(2); i++)
+        for (guint i = 0, i_max = rand_0n(2); i <= i_max; i++)
             map_item_add(m, item_new_by_level(IT_AMULET, m->nlevel));
     }
 
     /* up to two piles of ammunition */
-    for (guint i = 0; i <= rand_0n(2); i++)
+    for (guint i = 0, i_max = rand_0n(2); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_AMMO, m->nlevel));
     }
 
     /* up to three books */
-    for (guint i = 0; i <= rand_0n(3); i++)
+    for (guint i = 0, i_max = rand_0n(3); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_BOOK, m->nlevel));
     }
 
     /* up to two containers */
-    for (guint i = 1; i <= rand_0n(2); i++)
+    for (guint i = 1, i_max = rand_0n(2); i <= i_max; i++)
     {
         /* random container type */
         item *container = item_new(IT_CONTAINER, rand_1n(CT_MAX));
 
         /* up to 5 items inside the container */
-        for (guint j = 0; j < rand_0n(5); j++)
+        for (guint j = 0, j_max = rand_0n(5); j < j_max; j++)
         {
             item_t it;
 
             /* prevent containers and unique items inside the container */
+            /* rand_1n(IT_MAX) returns any item type: IT_NONE < type < IT_MAX */
             do
             {
-                it = rand_1n(IT_MAX - 1);
+                it = rand_1n(IT_MAX);
             }
             while (!item_is_desirable(it));
 
@@ -1398,38 +1414,38 @@ static void map_fill_with_objects(map *m)
     }
 
     /* up to 10 piles of gold */
-    for (guint i = 0; i <= rand_0n(10); i++)
+    for (guint i = 0, i_max = rand_0n(10); i <= i_max; i++)
     {
         /* There is nothing like a newly minted pound. */
         map_item_add(m, item_new(IT_GOLD, rand_m_n(10, (m->nlevel + 1) * 15)));
     }
 
     /* up to three gems */
-    for (guint i = 0; i <= rand_0n(3); i++)
+    for (guint i = 0, i_max = rand_0n(3); i <= i_max; i++)
     {
         map_item_add(m, item_new_random(IT_GEM, false));
     }
 
     /* up to four potions */
-    for (guint i = 0; i <= rand_0n(4); i++)
+    for (guint i = 0, i_max = rand_0n(4); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_POTION, m->nlevel));
     }
 
     /* up to three scrolls */
-    for (guint i = 0; i <= rand_0n(3); i++)
+    for (guint i = 0, i_max = rand_0n(3); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_SCROLL, m->nlevel));
     }
 
     /* up to two rings */
-    for (guint i = 0; i <= rand_0n(2); i++)
+    for (guint i = 0, i_max = rand_0n(2); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_RING, m->nlevel));
     }
 
     /* up to two weapons */
-    for (guint i = 0; i <= rand_0n(2); i++)
+    for (guint i = 0, i_max = rand_0n(2); i <= i_max; i++)
     {
         map_item_add(m, item_new_by_level(IT_WEAPON, m->nlevel));
     }
@@ -1444,9 +1460,14 @@ static void map_fill_with_traps(map *m)
     bool trapdoor = (!is_caverns_bottom(m->nlevel)
             && !is_volcano_bottom(m->nlevel));
 
-    for (guint count = 0; count < rand_0n((trapdoor ? 8 : 6)); count++)
+    for (guint count = 0, count_max = rand_0n((trapdoor ? 8 : 6)); count < count_max; count++)
     {
         position pos = map_find_space(m, LE_TRAP, false);
+
+        /* no space left for further traps */
+        if (!pos_valid(pos))
+            break;
+
         map_trap_set(m, pos, rand_1n(trapdoor ? TT_MAX : TT_TRAPDOOR));
     }
 } /* map_fill_with_traps */
@@ -1519,16 +1540,18 @@ generate:
     {
         rooms[room] = g_malloc0(sizeof(rectangle));
 
+        /* rand_m_n(1, 3) gives 1 or 2; rand_1n(2) would always return 1
+           and thus create rooms of always the same height */
         int my = rand_1n(11) + 2;
-        rooms[room]->y1 = my - rand_1n(2);
-        rooms[room]->y2 = my + rand_1n(2);
+        rooms[room]->y1 = my - rand_m_n(1, 3);
+        rooms[room]->y2 = my + rand_m_n(1, 3);
 
         int mx;
         if (is_volcano_map(m->nlevel))
         {
             mx = rand_1n(60) + 3;
-            rooms[room]->x1 = mx - rand_1n(2);
-            rooms[room]->x2 = mx + rand_1n(2);
+            rooms[room]->x1 = mx - rand_m_n(1, 3);
+            rooms[room]->x2 = mx + rand_m_n(1, 3);
 
             want_monster = true;
         }
@@ -1768,6 +1791,7 @@ static void place_special_item(map *m, position npos)
     case MAP_MAX - 1: /* potion of cure dianthroritis */
         inv_add(&tile->ilist, item_new(IT_POTION, PO_CURE_DIANTHR));
         monster_new(MT_DEMON_PRINCE, npos, NULL);
+        break;
 
     default:
         /* plain level, add neither monster nor item */
@@ -1869,8 +1893,9 @@ static void map_tile_from_char(map *m, position pos, int* num_specials, char c)
     case 'o': /* random item */
         {
             item_t it;
+            /* rand_1n(IT_MAX) returns any item type: IT_NONE < type < IT_MAX */
             do {
-                it = rand_1n(IT_MAX - 1);
+                it = rand_1n(IT_MAX);
             } while (it == IT_CONTAINER);
 
             inv_add(&tile->ilist, item_new_by_level(it, m->nlevel));
@@ -1916,7 +1941,9 @@ static bool map_load_from_file(map *m, const char *mazefile, guint which)
         int tries = 0;
         do
         {
-            map_num = rand_1n(MAP_MAX_MAZE_NUM);
+            /* any maze but the town: 1 .. MAP_MAX_MAZE_NUM;
+               rand_1n(n) returns values below n */
+            map_num = rand_1n(MAP_MAX_MAZE_NUM + 1);
         }
         while (map_used[map_num] && ++tries < 100);
 
@@ -1975,7 +2002,20 @@ static bool map_load_from_file(map *m, const char *mazefile, guint which)
 
     /* if the amulet of larn/pcd has not been placed yet, place it randomly */
     if (spec_count >= 0)
-        place_special_item(m, map_find_space(m, LE_ITEM, false));
+    {
+        position spos = map_find_space(m, LE_ITEM, false);
+
+        /* The special item is required to win the game: settle for any
+           passable tile if all free ones are taken. */
+        if (!pos_valid(spos))
+            spos = map_find_space(m, LE_GROUND, false);
+
+        /* a map without a single passable tile can not be used */
+        if (!pos_valid(spos))
+            return false;
+
+        place_special_item(m, spos);
+    }
 
     return true;
 }
@@ -2036,6 +2076,11 @@ static void map_make_treasure_room(map *m, rectangle **rooms)
                 do
                 {
                     npos = map_find_space(m, LE_SOBJECT, false);
+
+                    /* nowhere to move the object to: leave it in place */
+                    if (!pos_valid(npos))
+                        break;
+
                     if (!pos_in_rect(npos, *rooms[room]))
                     {
                         /* pos is outside of room */
@@ -2050,19 +2095,26 @@ static void map_make_treasure_room(map *m, rectangle **rooms)
         } /* for x */
     } /* for y */
 
-    /* place the door on the treasure room */
-    switch (rand_1n(2))
+    /* Place the door on the treasure room: in one of the four walls, but
+       never in a corner. Note that rand_0n(n) returns 0 .. n - 1 and
+       rand_m_n(m, n) returns m .. n - 1. */
+    if (rand_0n(2))
     {
-    case 1: /* horizontal */
-        X(pos) = rand_m_n(rooms[room]->x1, rooms[room]->x2);
-        Y(pos) = rand_0n(1) ? rooms[room]->y1 : rooms[room]->y2;
-        break;
+        /* horizontal: in the top or the bottom wall */
+        X(pos) = rand_m_n(rooms[room]->x1 + 1, rooms[room]->x2);
 
-    case 2: /* vertical */
-        X(pos) = rand_0n(1) ? rooms[room]->x1 : rooms[room]->x2;
-        Y(pos) = rand_m_n(rooms[room]->y1, rooms[room]->y2);
-        break;
-    };
+        /* a door in a top wall right below the edge of the map
+           would lead nowhere */
+        Y(pos) = (rand_0n(2) && rooms[room]->y1 > 1)
+            ? rooms[room]->y1
+            : rooms[room]->y2;
+    }
+    else
+    {
+        /* vertical: in the left or the right wall */
+        X(pos) = rand_0n(2) ? rooms[room]->x1 : rooms[room]->x2;
+        Y(pos) = rand_m_n(rooms[room]->y1 + 1, rooms[room]->y2);
+    }
 
     map_tiletype_set(m, pos, LT_FLOOR);
     map_sobject_set(m, pos, LS_CLOSEDDOOR);
@@ -2137,5 +2189,13 @@ static int map_validate(map *m)
 void map_item_add(map *m, item *what)
 {
     position pos = map_find_space(m, LE_ITEM, false);
+
+    if (!pos_valid(pos))
+    {
+        /* there is no space left on the map: discard the item */
+        item_destroy(what);
+        return;
+    }
+
     inv_add(map_ilist_at(m, pos), what);
 }

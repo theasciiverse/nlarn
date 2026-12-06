@@ -93,7 +93,7 @@ const spell_data spells[SP_MAX] =
         SP_SSP, "ssp", NC_("spell", "sonic spear"),
         SC_RAY, DAM_PHYSICAL, ET_NONE, spell_type_ray,
         N_("Causes your hands to emit a screeching sound toward what they point"),
-        N_("The sound damages %s."),
+        N_("The sound hits %s."),
         N_("%s can't hear the noise."),
         CONIFER, 2, 480, false, GC_ACC, GC_NOM
     },
@@ -430,7 +430,8 @@ spell *spell_deserialize(cJSON *sser)
 {
     spell *s = g_malloc0(sizeof(spell));
 
-    s->id = spell_id_value(cJSON_GetObjectItem(sser, "id")->valuestring);
+    const char *id_str = cJSON_GetStringValue(cJSON_GetObjectItem(sser, "id"));
+    s->id = SAVE_ENUM_VALUE(spell_id, SP_MAX, id_str);
     s->knowledge = cJSON_GetObjectItem(sser, "knowledge")->valueint;
     s->used = cJSON_GetObjectItem(sser, "used")->valueint;
 
@@ -885,7 +886,11 @@ static bool spell_type_point(spell *s, struct player *p)
         }
 
         map *mmap = game_map(nlarn, Z(monster_pos(m)));
-        monster_pos_set(m, mmap, map_find_space(mmap, LE_MONSTER, false));
+        position tpos = map_find_space(mmap, LE_MONSTER, false);
+
+        /* the monster stays put if there is no free space on the map */
+        if (pos_valid(tpos))
+            monster_pos_set(m, mmap, tpos);
         break; /* SP_TEL */
 
     default:
@@ -1123,7 +1128,16 @@ static bool spell_alter_reality(spell *s, player *p)
     /* reposition player (if needed) */
     if (!map_pos_passable(nlevel, p->pos))
     {
-        p->pos = map_find_space(nlevel, LE_MONSTER, false);
+        position npos = map_find_space(nlevel, LE_MONSTER, false);
+
+        /* settle for any passable tile if the new map is crowded */
+        if (!pos_valid(npos))
+            npos = map_find_space(nlevel, LE_GROUND, false);
+
+        /* the player keeps the position if there is no passable tile,
+           which can not happen on a map that passed validation */
+        if (pos_valid(npos))
+            p->pos = npos;
     }
 
     return true;

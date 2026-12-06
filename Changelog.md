@@ -7,16 +7,33 @@
 * Switch to Adam Milazzo's improved shadowcasting FOV to reduce
   asymmetry and improve performance
 * Cornered monster attack again, even if they fled before
+* Allow creating arbitrary monsters in wizard mode (suggested by jv84)
 
 ### Fixes
 
 * Fix visibility range of slow monsters. This prevents hobgoblins from
   shooting from far away, long before they are visible
+* Avoid contradictory messages when sonic spear deals no damage
+* Fix random room generation (size and direction was constant)
 * Make saved games robust against item changes (breaks saves)
+* Make saved games robust against tampering
+* Make scoreboard handling more robust against invalid entries
 * Speed up pathfinding by 2.4x
 * Cache computed paths during auto-travel
 * Cache computed paths for monster path-finding
+* Fix inventory list repositioning
+* Two fixes to the number input
+* Fix weapons not being generated as chest content
+* Enforce minimum screen size after fullscreen toggle
 * Redraw the entire screen after a font size change
+* Fix amount of random items being generated
+* Two fixes to the genocide monster scroll 
+* Validate stat preset configuration from the config file
+* Fix the last map in the maze file not being used
+* Ensure polymorph cannot hang the game
+* Redraw the screen while resting (broken with 0.8.0)
+* Draw doors outside the player's field of view from memory instead of
+  their live state
 
 ## Release 0.8.0 (2026-09-05)
 

@@ -460,6 +460,7 @@ int player_door_close(player *p)
             }
 
             map_sobject_set(pmap, pos, LS_CLOSEDDOOR);
+            player_memory_of(p, pos).sobject = LS_CLOSEDDOOR;
             log_add_entry(nlarn->log, _("You close the door."));
         }
         else
@@ -531,6 +532,7 @@ int player_door_open(player *p, int dir)
         if (pos_valid(pos) && (map_sobject_at(pmap, pos) == LS_CLOSEDDOOR))
         {
             map_sobject_set(pmap, pos, LS_OPENDOOR);
+            player_memory_of(p, pos).sobject = LS_OPENDOOR;
             log_add_entry(nlarn->log, _("You open the door."));
         }
         else
@@ -930,7 +932,7 @@ int player_throne_pillage(player *p)
 
     if (chance(2 * player_get_dex(p)))
     {
-        for (guint i = 0; i < rand_1n(4); i++)
+        for (guint i = 0, i_max = rand_1n(4); i < i_max; i++)
         {
             /* gems pop off the throne */
             inv_add(map_ilist_at(pmap, p->pos), item_new_random(IT_GEM, false));
@@ -1000,7 +1002,11 @@ int player_throne_sit(player *p)
     else if (chance(35))
     {
         log_add_entry(nlarn->log, _("Zaaaappp! You've been teleported!"));
-        p->pos = map_find_space(pmap, LE_MONSTER, false);
+        position npos = map_find_space(pmap, LE_MONSTER, false);
+
+        /* stay put if there is no free space on the entire map */
+        if (pos_valid(npos))
+            p->pos = npos;
     }
     else
     {

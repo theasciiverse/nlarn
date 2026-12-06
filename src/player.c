@@ -273,9 +273,14 @@ int player_select_bonus_stats(bool allow_none)
     return preset_min + choice;     /* a build preset ('a'-'f') */
 }
 
+bool player_bonus_stats_valid(char preset)
+{
+    return (preset >= preset_min && preset <= preset_max);
+}
+
 bool player_assign_bonus_stats(player *p, char preset)
 {
-    if (preset < preset_min || preset > preset_max)
+    if (!player_bonus_stats_valid(preset))
         return false;
 
     if (preset == 'e')
@@ -720,33 +725,34 @@ player *player_deserialize(cJSON *pser)
     /* identified items */
     obj = cJSON_GetObjectItem(pser, "identified_amulets");
     cJSON_ArrayForEach(elem, obj)
-        p->identified_amulets[amulet_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(p->identified_amulets, amulet_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(pser, "identified_armour");
     cJSON_ArrayForEach(elem, obj)
-        p->identified_armour[armour_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(p->identified_armour, armour_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(pser, "identified_books");
     cJSON_ArrayForEach(elem, obj)
-        p->identified_books[spell_id_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(p->identified_books, spell_id, elem->valuestring);
 
     obj = cJSON_GetObjectItem(pser, "identified_potions");
     cJSON_ArrayForEach(elem, obj)
-        p->identified_potions[potion_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(p->identified_potions, potion_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(pser, "identified_rings");
     cJSON_ArrayForEach(elem, obj)
-        p->identified_rings[ring_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(p->identified_rings, ring_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(pser, "identified_scrolls");
     cJSON_ArrayForEach(elem, obj)
-        p->identified_scrolls[scroll_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(p->identified_scrolls, scroll_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(pser, "courses_taken");
     for (int idx = 0; idx < SCHOOL_COURSE_COUNT; idx++)
         p->school_courses_taken[idx] = cJSON_GetArrayItem(obj, idx)->valueint;
 
-    pos_val(p->pos) = cJSON_GetObjectItem(pser, "position")->valueint;
+    p->pos = game_load_position(cJSON_GetObjectItem(pser, "position"),
+                                "position of the player");
 
     /* restore last targeted monster */
     if ((obj = cJSON_GetObjectItem(pser, "ptarget")) != NULL)
@@ -785,9 +791,12 @@ player *player_deserialize(cJSON *pser)
             player_sobject_memory som;
             cJSON *soms = cJSON_GetArrayItem(obj, idx);
 
-            pos_val(som.pos) = cJSON_GetObjectItem(soms, "pos")->valueint;
-            som.sobject = sobject_t_value(
-                    cJSON_GetObjectItem(soms, "sobject")->valuestring);
+            som.pos = game_load_position(cJSON_GetObjectItem(soms, "pos"),
+                    "position of a remembered object");
+
+            const char *sobj_str = cJSON_GetStringValue(
+                    cJSON_GetObjectItem(soms, "sobject"));
+            som.sobject = SAVE_ENUM_VALUE(sobject_t, LS_MAX, sobj_str);
 
             g_array_append_val(p->sobjmem, som);
         }
@@ -1582,7 +1591,19 @@ int player_map_enter(player *p, map *l, bool teleported)
         if ((e = player_effect_get(p, ET_TRAPPED)))
             player_effect_del(p, e);
 
-        p->pos = map_find_space(l, LE_MONSTER, false);
+        position npos = map_find_space(l, LE_MONSTER, false);
+
+        /* If the map is entirely crowded, settle for any passable tile;
+           a monster standing there is moved out of the way below. */
+        if (!pos_valid(npos))
+            npos = map_find_space(l, LE_GROUND, false);
+
+        if (pos_valid(npos))
+            p->pos = npos;
+        else
+            /* a map without any passable tile does not exist; keep the
+               coordinates, which are valid on every map */
+            Z(p->pos) = l->nlevel;
     }
 
     /* beginning of the game */
@@ -1632,8 +1653,13 @@ int player_map_enter(player *p, map *l, bool teleported)
     if ((map_get_monster_at(l, p->pos)))
     {
         position mnpos = map_find_space(l, LE_MONSTER, false);
-        monster_pos_set(map_get_monster_at(l, p->pos),
-                        game_map(nlarn, Z(p->pos)), mnpos);
+
+        /* the monster stays where it is if there is no free space left */
+        if (pos_valid(mnpos))
+        {
+            monster_pos_set(map_get_monster_at(l, p->pos),
+                            game_map(nlarn, Z(p->pos)), mnpos);
+        }
     }
 
     /* recalculate FOV to make ensure correct display after entering a level */
@@ -5012,23 +5038,23 @@ static void player_memory_deserialize(player *p, position pos, cJSON *mser)
 {
     cJSON *obj = cJSON_GetObjectItem(mser, "type");
     if (obj != NULL)
-        player_memory_of(p, pos).type = map_tile_t_value(obj->valuestring);
+        player_memory_of(p, pos).type = SAVE_ENUM_VALUE(map_tile_t, LT_MAX, cJSON_GetStringValue(obj));
 
     obj = cJSON_GetObjectItem(mser, "sobject");
     if (obj != NULL)
-        player_memory_of(p, pos).sobject = sobject_t_value(obj->valuestring);
+        player_memory_of(p, pos).sobject = SAVE_ENUM_VALUE(sobject_t, LS_MAX, cJSON_GetStringValue(obj));
 
     obj = cJSON_GetObjectItem(mser, "item");
     if (obj != NULL)
-        player_memory_of(p, pos).item = item_t_value(obj->valuestring);
+        player_memory_of(p, pos).item = SAVE_ENUM_VALUE(item_t, IT_MAX, cJSON_GetStringValue(obj));
 
     obj = cJSON_GetObjectItem(mser, "item_colour");
     if (obj != NULL)
-        player_memory_of(p, pos).item_colour = colour_t_value(obj->valuestring);
+        player_memory_of(p, pos).item_colour = SAVE_ENUM_VALUE(colour_t, G_MAXINT, cJSON_GetStringValue(obj));
 
     obj = cJSON_GetObjectItem(mser, "trap");
     if (obj != NULL)
-        player_memory_of(p, pos).trap = trap_t_value(obj->valuestring);
+        player_memory_of(p, pos).trap = SAVE_ENUM_VALUE(trap_t, TT_MAX, cJSON_GetStringValue(obj));
 }
 
 void calc_fighting_stats(player *p)

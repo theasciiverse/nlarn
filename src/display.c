@@ -287,11 +287,11 @@ void display_paint_screen(player *p)
                 if (player_memory_of(p, pos).sobject)
                 {
                     /* draw stationary object */
-                    sobject_t ms = map_sobject_at(vmap, pos);
+                    sobject_t ms = player_memory_of(p, pos).sobject;
 
                     wchar_t glyph;
                     if (ms == LS_CLOSEDDOOR || ms == LS_OPENDOOR)
-                        glyph = map_get_door_glyph(vmap, pos);
+                        glyph = map_get_door_glyph(vmap, pos, ms);
                     else
                         glyph = so_get_glyph(ms);
 
@@ -311,7 +311,7 @@ void display_paint_screen(player *p)
                 else if (player_memory_of(p, pos).trap)
                 {
                     /* draw trap */
-                    addwach('^', trap_colour(map_trap_at(vmap, pos)), 0);
+                    addwach('^', trap_colour(player_memory_of(p, pos).trap), 0);
                 }
                 else
                 {
@@ -583,7 +583,9 @@ void display_paint_screen(player *p)
     guint y = LINES > 20 ? LINES - 20 : 0;
 
     /* storage for the game time of messages */
-    guint ttime[y];
+    /* at least one element: an array of zero length is not allowed, and
+       there are no message lines on a screen of 20 lines or less */
+    guint ttime[max(y, 1)];
 
     /* hold original length of text */
     guint x = 1;
@@ -625,7 +627,10 @@ void display_paint_screen(player *p)
 
     /* ensure consistent colours for messages spanning multiple lines */
     attr_t currattr = COLOURLESS;
-    for (y = 20, i = 0; (y < (unsigned)LINES) && (i < text->len); i++, y++)
+    /* there is no text at all as long as nothing has been logged */
+    for (y = 20, i = 0;
+            (text != NULL) && (y < (unsigned)LINES) && (i < text->len);
+            i++, y++)
     {
         /* default colour for the line */
         attr_t def_attrs = (i == 0 && ttime[i] > game_turn(nlarn) - 5)
@@ -642,7 +647,8 @@ void display_paint_screen(player *p)
         clrtoeol();
     }
 
-    text_destroy(text);
+    if (text != NULL)
+        text_destroy(text);
 
     display_draw();
 }
@@ -907,62 +913,72 @@ static void lss_recalc(list_scroll_state *s, inventory **inv,
                        int (*ifilter)(item *), guint len, guint max_height)
 {
     /* check for data size change */
-    if (s->len > len && (s->offset + s->maxvis > len))
+    if (s->len > len && len > 0)
     {
-        /* number of entries is smaller than before: update len (and maxvis,
-         * which depends on len) *before* calling find_last_page_offset, so
-         * that it computes the offset for the new, smaller list. */
+        /* The number of entries is smaller than before. Keep the selection
+         * on the same list position, so that after the removal of the
+         * selected item the item following it becomes selected (or the new
+         * last item, if the removed item was the last one). */
+        guint sel = min(s->curr + s->offset - 1, len - 1);
+
+        /* update len *before* calling find_last_page_offset, so that it
+         * computes the offset for the new, smaller list. */
         s->len = len;
 
-        guint vis_hdrs = count_headers_in_range(inv, ifilter,
-            s->offset, max_height - 2, false);
-        guint height = min((guint)max_height, len + vis_hdrs + 2);
-        s->maxvis = min(len + vis_hdrs, height - 2);
+        /* Only scroll back when the window has been scrolled further down
+         * than the last page of the smaller list needs, i.e. when it would
+         * be left underfilled. Otherwise the scroll position stays as it
+         * is, wherever in the list the item has been removed. */
+        guint last_offset = find_last_page_offset(s, inv, ifilter);
+        if (s->offset > last_offset)
+            s->offset = last_offset;
 
-        /* if on the last page, recalculate offset */
-        guint old_offset = s->offset;
-        s->offset = find_last_page_offset(s, inv, ifilter);
-
-        /* Keep the selection on the same item: if offset moved up by N,
-         * curr must move down by N (and vice versa) to compensate. Using
-         * signed arithmetic and clamping to [1, len] handles both
-         * directions and protects against curr underflowing to 0 or
-         * exceeding the list when the previously selected item itself was
-         * the one removed. */
-        gint new_curr = (gint)s->curr + ((gint)old_offset - (gint)s->offset);
-        if (new_curr < 1)
-            new_curr = 1;
-        if ((guint)new_curr > len)
-            new_curr = (gint)len;
-
-        s->curr = (guint)new_curr;
+        s->curr = sel - s->offset + 1;
     }
 
     s->len = len;
 
-    /* Determine whether the first category header must be dropped so that all
-     * items fit (only relevant at offset 0). */
     const guint target = max_height - 2;
-    bool suppress_first = lss_suppress_first_header(s, inv, ifilter, target);
+    guint vis_hdrs;
 
-    guint vis_hdrs = count_headers_in_range(inv, ifilter,
-        s->offset, max_height - 2, suppress_first);
-
-    guint height = min((guint)max_height,len + vis_hdrs + 2);
-
-    s->maxvis = min(len + vis_hdrs, height - 2);
-
-    /* Invariant: maxvis must not exceed the number of lines actually needed
-     * to display the items below the current offset plus their headers.
-     * maxvis is derived from the *total* list size, but when offset > 0 fewer
-     * items remain below it. Clamping maxvis (rather than pulling offset back)
-     * keeps the final items reachable even in heavily fragmented lists where
-     * the whole list never fits the window at once. */
+    for (;;)
     {
+        /* Determine whether the first category header must be dropped so
+         * that all items fit (only relevant at offset 0). */
+        bool suppress_first = lss_suppress_first_header(s, inv, ifilter, target);
+
+        vis_hdrs = count_headers_in_range(inv, ifilter,
+            s->offset, max_height - 2, suppress_first);
+
+        guint height = min((guint)max_height,len + vis_hdrs + 2);
+
+        s->maxvis = min(len + vis_hdrs, height - 2);
+
+        /* Invariant: maxvis must not exceed the number of lines actually
+         * needed to display the items below the current offset plus their
+         * headers. maxvis is derived from the *total* list size, but when
+         * offset > 0 fewer items remain below it. Clamping maxvis (rather
+         * than pulling offset back) keeps the final items reachable even in
+         * heavily fragmented lists where the whole list never fits the
+         * window at once. */
         guint items_below = len - s->offset;
         guint lines_needed = items_below + vis_hdrs;
         if (s->maxvis > lines_needed)
             s->maxvis = lines_needed;
+
+        /* The selected item may have dropped out of the window, e.g. when
+         * the removal of an item brought an additional category header into
+         * view. Scroll down line by line until it is visible again instead
+         * of moving the selection to a different item. */
+        if (s->curr > 1 && s->curr > s->maxvis - vis_hdrs
+                && s->offset + 1 < len)
+        {
+            s->offset++;
+            s->curr--;
+            continue;
+        }
+
+        break;
     }
 
     /* max_item_vis is updated after the render loop once shown_headers is
@@ -1095,6 +1111,23 @@ static void lss_page_down(list_scroll_state *s,
         }
 
         s->curr = s->len - s->offset;
+    } else {
+        /* The new offset may lie beyond the start of the last page without
+         * the selection running off the end of the list. This would leave
+         * the bottom of the window empty, hence snap back to the last page
+         * and keep the selection on the same item. */
+        guint last_offset;
+
+        if (inv != NULL) {
+            last_offset = find_last_page_offset(s, inv, ifilter);
+        } else {
+            last_offset = (s->len > s->max_item_vis) ? s->len - s->max_item_vis : 0;
+        }
+
+        if (s->offset > last_offset) {
+            s->curr  += s->offset - last_offset;
+            s->offset = last_offset;
+        }
     }
 }
 
@@ -1942,86 +1975,103 @@ void display_config_autopickup(bool settings[IT_MAX])
     display_window_destroy(cwin);
 }
 
-spell *display_spell_select(const char *title, player *p, spell_t type,
-                            int (*filter)(spell *))
+/*
+ * Generic selection list without category headers
+ *
+ * display_list_select() shows the entries of a pointer array in a
+ * scrollable window and returns the entry chosen by the player. It provides
+ * keyboard and mouse navigation, the scroll bar, window dragging and,
+ * optionally, a description pop-up below the list and type-ahead selection.
+ * Everything specific to the kind of entry on offer is supplied by the
+ * caller through a display_list_ops structure.
+ */
+
+typedef struct {
+    /* Returns the newly allocated text of the list row for an entry. The
+       text is padded to the inner width of the window. Mandatory. */
+    gchar *(*row)(gpointer entry);
+
+    /* Title and newly allocated body of the description pop-up shown below
+       the list for the highlighted entry. Set desc to NULL to show no
+       pop-up; desc_title may be NULL for an untitled pop-up. */
+    const char *(*desc_title)(gpointer entry);
+    gchar *(*desc)(gpointer entry);
+
+    /* Returns the string type-ahead keys are matched against as a prefix
+       (lower case letters only). Set to NULL to disable type-ahead. */
+    const char *(*code)(gpointer entry);
+
+    /* Called when an entry is activated. "immediate" is true when the
+       preselected first entry is activated by the very first input, i.e.
+       possibly by accident. Returning false closes the list without a
+       selection. Set to NULL to accept every activation. */
+    bool (*confirm)(gpointer entry, bool immediate);
+} display_list_ops;
+
+/* Let the player choose one of the entries.
+ *
+ *   title     window title
+ *   entries   the entries on offer; the array is not modified
+ *   width     outer width of the list window
+ *   code_len  maximum number of type-ahead keys (0 when ops->code is NULL)
+ *   ops       entry specific callbacks, see above
+ *
+ * Returns the selected entry, or NULL if the list is empty or the player
+ * left the list without choosing. */
+static gpointer display_list_select(const char *title, GPtrArray *entries,
+                                    guint width, guint code_len,
+                                    const display_list_ops *ops)
 {
     display_window *ipop = NULL;
     int key; /* keyboard input */
     int RUN = true;
     int autoscroll = 0; /* scroll-arrow auto-repeat state */
 
-    /* currently displayed spell; return value */
-    spell *sp;
+    /* currently highlighted entry; return value */
+    gpointer entry;
 
-    /* curses attributes */
-    attr_t attrs;
+    g_assert(entries != NULL && ops != NULL && ops->row != NULL);
 
-    g_assert(p != NULL);
-
-    /* buffer for spell code type ahead */
-    char *code_buf = g_malloc0(sizeof(char) * 4);
-
-    /* sort spell list  */
-    g_ptr_array_sort(p->known_spells, &spell_sort);
-
-    /* Build the list of spells to offer, optionally filtered by spell
-       type. The array holds borrowed pointers into p->known_spells and
-       is freed (without freeing the spells) before returning. Not
-       named "spells" to avoid shadowing the global spell data table
-       used by the spell_type() macro. */
-    GPtrArray *slist = g_ptr_array_new();
-    for (guint i = 0; i < p->known_spells->len; i++)
-    {
-        spell *s = g_ptr_array_index(p->known_spells, i);
-        if ((type == SC_MAX || spell_type(s) == type) && (!filter || filter(s)))
-            g_ptr_array_add(slist, s);
-    }
-
-    /* nothing to offer for the requested type */
-    if (slist->len == 0)
-    {
-        /* slist has no element free func, so freeing the container
-           (TRUE) does not touch the borrowed spell pointers */
-        g_ptr_array_free(slist, true);
-        g_free(code_buf);
+    /* nothing to offer */
+    if (entries->len == 0)
         return NULL;
-    }
 
-    /* set height according to spell count */
-    guint height = min((LINES - 7), (slist->len + 2));
+    /* type-ahead is only available if the entries provide a code */
+    if (ops->code == NULL)
+        code_len = 0;
 
-    guint width = 46;
+    /* buffer for type-ahead keys */
+    char *code_buf = g_malloc0(code_len + 1);
+
+    /* set height according to entry count */
+    guint height = min((LINES - 7), (entries->len + 2));
+
     guint starty = (LINES - 3 - height) / 2;
     guint startx = (min(MAP_MAX_X, COLS) - width) / 2;
 
-    display_window *swin = display_window_new(startx, starty, width, height, title);
+    display_window *lwin = display_window_new(startx, starty, width, height, title);
 
-    /* scroll state: no headers in the spell list */
+    /* scroll state: no headers in this kind of list */
     list_scroll_state s;
-    lss_init(&s, slist->len, height - 2);
+    lss_init(&s, entries->len, height - 2);
 
     int prev_key = 0;
     do
     {
-        /* display spells */
+        /* display entries */
         for (guint pos = 1; pos <= s.maxvis; pos++)
         {
-            sp = g_ptr_array_index(slist, pos + s.offset - 1);
+            entry = g_ptr_array_index(entries, pos + s.offset - 1);
 
-            if (s.curr == pos) attrs = CP_UI_FG_REVERSE;
-            else attrs = CP_UI_FG;
-
-            const char *sp_name = spell_name(sp);
-            mvwaprintw(swin->window, pos, 1, attrs,
-                      " %3s - %-*s (Level %d) %2d ",
-                      spell_code(sp),
-                      utf8_pad(sp_name, 23), sp_name,
-                      spell_level(sp),
-                      sp->knowledge);
+            gchar *row = ops->row(entry);
+            mvwaprintw(lwin->window, pos, 1,
+                      (s.curr == pos) ? CP_UI_FG_REVERSE : CP_UI_FG,
+                      "%-*s", utf8_pad(row, width - 2), row);
+            g_free(row);
         }
 
         /* display up / down markers */
-        display_window_scrollbar(swin, s.offset, s.maxvis, slist->len);
+        display_window_scrollbar(lwin, s.offset, s.maxvis, entries->len);
 
         /* construct the window caption: display type ahead keys */
         gchar *caption = g_strdup_printf("%s%s%s",
@@ -2029,25 +2079,28 @@ spell *display_spell_select(const char *title, player *p, spell_t type,
                 code_buf,
                 (strlen(code_buf) ? "]" : ""));
 
-        display_window_update_caption(swin, caption);
+        display_window_update_caption(lwin, caption);
 
-        /* store currently highlighted spell */
-        sp = g_ptr_array_index(slist, s.curr + s.offset - 1);
+        /* store currently highlighted entry */
+        entry = g_ptr_array_index(entries, s.curr + s.offset - 1);
 
-        /* refresh the spell description pop-up */
-        if (ipop != NULL)
-            display_window_destroy(ipop);
+        /* refresh the description pop-up */
+        if (ops->desc != NULL)
+        {
+            if (ipop != NULL)
+                display_window_destroy(ipop);
 
-        gchar *spdesc = spell_desc_by_id(sp->id);;
-        ipop = display_popup(swin->x1, swin->y1 + swin->height, width,
-                spell_name(sp), spdesc, 0);
-        g_free(spdesc);
+            gchar *desc = ops->desc(entry);
+            ipop = display_popup(lwin->x1, lwin->y1 + lwin->height, width,
+                    ops->desc_title ? ops->desc_title(entry) : NULL, desc, 0);
+            g_free(desc);
+        }
 
-        switch (key = display_scroll_getch(swin, &autoscroll))
+        switch (key = display_scroll_getch(lwin, &autoscroll))
         {
         case KEY_ESC:
             RUN = false;
-            sp = NULL;
+            entry = NULL;
             break;
 
         case KEY_LF:
@@ -2057,17 +2110,13 @@ spell *display_spell_select(const char *title, player *p, spell_t type,
 #endif
         case KEY_ENTER:
         case KEY_SPC:
-activate_spell:
-            // It is much too easy to accidentally cast alter reality,
-            // simply by pressing m + Enter. If the first key press in
-            // the menu confirms this auto selected first spell, prompt.
-            if (s.curr == 1 && prev_key == 0 && sp->id == SP_ALT)
-            {
-                char prompt[60];
-                g_snprintf(prompt, 60, _("Really cast %s?"), spell_name(sp));
-                if (!display_get_yesno(prompt, NULL, NULL, NULL))
-                    sp = NULL;
-            }
+activate_entry:
+            /* give the caller the chance to veto the selection, e.g. when
+               the preselected entry was confirmed by the first key press */
+            if (ops->confirm != NULL
+                    && !ops->confirm(entry, s.curr == 1 && prev_key == 0))
+                entry = NULL;
+
             RUN = false;
             break;
 
@@ -2085,38 +2134,37 @@ activate_spell:
             break;
 
         case KEY_MOUSE:
-            /* A left click on a spell row focuses it; clicking the
-               spell that is already focused activates it exactly as
-               pressing Enter does. Spell rows are drawn at window rows
-               1 .. maxvis. */
+            /* A left click on a row focuses it; clicking the entry that
+               is already focused activates it exactly as pressing Enter
+               does. Rows are drawn at window rows 1 .. maxvis. */
             if (display_mouse_event.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED))
             {
-                const int row = display_mouse_event.y - (int)swin->y1;
-                const int col = display_mouse_event.x - (int)swin->x1;
+                const int row = display_mouse_event.y - (int)lwin->y1;
+                const int col = display_mouse_event.x - (int)lwin->x1;
 
                 if (row >= 1 && row <= (int)s.maxvis
-                        && col >= 1 && col < (int)swin->width - 1
-                        && (guint)(row + s.offset - 1) < slist->len)
+                        && col >= 1 && col < (int)lwin->width - 1
+                        && (guint)(row + s.offset - 1) < entries->len)
                 {
                     if (s.curr == (guint)row)
                         /* already focused: activate it like Enter */
-                        goto activate_spell;
+                        goto activate_entry;
 
-                    /* focus the clicked spell */
+                    /* focus the clicked entry */
                     s.curr = (guint)row;
                     code_buf[0] = '\0';
                     break;
                 }
             }
 
-            /* not on a spell row: let the window handle the event, so a
-               click on the title bar still drags the window */
-            display_window_move(swin, key);
+            /* not on a row: let the window handle the event, so a click
+               on the title bar still drags the window */
+            display_window_move(lwin, key);
             break;
 
         default:
             /* check if the key is used for window placement */
-            if (display_window_move(swin, key))
+            if (display_window_move(lwin, key))
                 break;
 
             /* 'k' and 'j' redirect to mnemonics when a code is being typed */
@@ -2130,35 +2178,34 @@ activate_spell:
             }
 
 mnemonics:
-            /* add key to spell code buffer */
-            if ((key >= 'a') && (key <= 'z'))
+            /* add key to the type-ahead buffer */
+            if (code_len > 0 && (key >= 'a') && (key <= 'z'))
             {
-                if (strlen(code_buf) < 3)
+                if (strlen(code_buf) < code_len)
                 {
                     code_buf[strlen(code_buf)] = key;
+
                     /* search for match */
-
-                    for (guint pos = 1; pos <= slist->len; pos++)
+                    for (guint pos = 1; pos <= entries->len; pos++)
                     {
-                        sp = g_ptr_array_index(slist, pos - 1);
+                        entry = g_ptr_array_index(entries, pos - 1);
 
-                        if (g_str_has_prefix(spell_code(sp), code_buf)) {
-                            /* match found: jump to the spell */
+                        if (g_str_has_prefix(ops->code(entry), code_buf)) {
+                            /* match found: jump to the entry */
                             lss_scroll_to(&s, NULL, NULL, pos - 1);
                             break;
                         }
                     }
 
                     /* if no match has been found remove key from buffer */
-                    sp = g_ptr_array_index(slist, s.curr + s.offset - 1);
-                    if (!g_str_has_prefix(spell_code(sp), code_buf))
+                    entry = g_ptr_array_index(entries, s.curr + s.offset - 1);
+                    if (!g_str_has_prefix(ops->code(entry), code_buf))
                     {
                         code_buf[strlen(code_buf) - 1] = '\0';
 
                         if (!beep())
                             flash();
                     }
-
                 }
                 else
                 {
@@ -2174,12 +2221,167 @@ mnemonics:
     while (RUN);
 
     g_free(code_buf);
+
+    display_window_destroy(lwin);
+    if (ipop != NULL)
+        display_window_destroy(ipop);
+
+    return entry;
+}
+
+/* display_list_select() callbacks for the spell list */
+
+static gchar *spell_list_row(gpointer entry)
+{
+    spell *sp = entry;
+    const char *sp_name = spell_name(sp);
+
+    return g_strdup_printf(" %3s - %-*s (Level %d) %2d ",
+                           spell_code(sp),
+                           utf8_pad(sp_name, 23), sp_name,
+                           spell_level(sp),
+                           sp->knowledge);
+}
+
+static const char *spell_list_desc_title(gpointer entry)
+{
+    return spell_name((spell *)entry);
+}
+
+static gchar *spell_list_desc(gpointer entry)
+{
+    return spell_desc_by_id(((spell *)entry)->id);
+}
+
+static const char *spell_list_code(gpointer entry)
+{
+    return spell_code((spell *)entry);
+}
+
+static bool spell_list_confirm(gpointer entry, bool immediate)
+{
+    spell *sp = entry;
+
+    // It is much too easy to accidentally cast alter reality,
+    // simply by pressing m + Enter. If the first key press in
+    // the menu confirms this auto selected first spell, prompt.
+    if (immediate && sp->id == SP_ALT)
+    {
+        char prompt[60];
+        g_snprintf(prompt, 60, _("Really cast %s?"), spell_name(sp));
+        return display_get_yesno(prompt, NULL, NULL, NULL);
+    }
+
+    return true;
+}
+
+spell *display_spell_select(const char *title, player *p, spell_t type,
+                            int (*filter)(spell *))
+{
+    static const display_list_ops spell_list_ops = {
+        .row        = spell_list_row,
+        .desc_title = spell_list_desc_title,
+        .desc       = spell_list_desc,
+        .code       = spell_list_code,
+        .confirm    = spell_list_confirm,
+    };
+
+    g_assert(p != NULL);
+
+    /* sort spell list  */
+    g_ptr_array_sort(p->known_spells, &spell_sort);
+
+    /* Build the list of spells to offer, optionally filtered by spell
+       type. The array holds borrowed pointers into p->known_spells and
+       is freed (without freeing the spells) before returning. Not
+       named "spells" to avoid shadowing the global spell data table
+       used by the spell_type() macro. */
+    GPtrArray *slist = g_ptr_array_new();
+    for (guint i = 0; i < p->known_spells->len; i++)
+    {
+        spell *s = g_ptr_array_index(p->known_spells, i);
+        if ((type == SC_MAX || spell_type(s) == type) && (!filter || filter(s)))
+            g_ptr_array_add(slist, s);
+    }
+
+    /* returns NULL if there is nothing to offer for the requested type;
+       the spell codes used for type-ahead are three letters long */
+    spell *sp = display_list_select(title, slist, 46, 3, &spell_list_ops);
+
+    /* slist has no element free func, so freeing the container
+       (TRUE) does not touch the borrowed spell pointers */
     g_ptr_array_free(slist, true);
 
-    display_window_destroy(swin);
-    display_window_destroy(ipop);
-
     return sp;
+}
+
+/* display_list_select() entries and callbacks for the monster list */
+
+/* maximum number of type-ahead keys in the monster list */
+#define MONSTER_LIST_CODE_LEN 12
+
+typedef struct {
+    monster_t type;
+    /* the letters of the monster's name in lower case: type-ahead code */
+    char code[MONSTER_LIST_CODE_LEN + 1];
+} monster_list_entry;
+
+static gchar *monster_list_row(gpointer entry)
+{
+    const monster_t type = ((monster_list_entry *)entry)->type;
+    const char *name = monster_type_name(type);
+
+    return g_strdup_printf(" %c  %-*s (Level %2d) ",
+                           monster_type_glyph(type),
+                           utf8_pad(name, 28), name,
+                           monster_type_level(type));
+}
+
+static const char *monster_list_code(gpointer entry)
+{
+    return ((monster_list_entry *)entry)->code;
+}
+
+monster_t display_monster_select(const char *title)
+{
+    static const display_list_ops monster_list_ops = {
+        .row  = monster_list_row,
+        .code = monster_list_code,
+    };
+
+    /* Offer all monster types that can be created, in the order of the
+       monster table, i.e. sorted by the depth they appear at. */
+    GPtrArray *mlist = g_ptr_array_new_with_free_func(g_free);
+    for (monster_t type = 0; type < MT_MAX; type++)
+    {
+        /* genocided monsters can not be created */
+        if (monster_is_genocided(type))
+            continue;
+
+        monster_list_entry *entry = g_new0(monster_list_entry, 1);
+        entry->type = type;
+
+        /* The type-ahead code consists of the plain letters of the name,
+           so that "giantant" finds the giant ant. */
+        guint len = 0;
+        for (const char *c = monster_type_name(type);
+                *c != '\0' && len < MONSTER_LIST_CODE_LEN; c++)
+        {
+            if (g_ascii_isalpha(*c))
+                entry->code[len++] = g_ascii_tolower(*c);
+        }
+
+        g_ptr_array_add(mlist, entry);
+    }
+
+    monster_list_entry *chosen = display_list_select(title, mlist, 46,
+            MONSTER_LIST_CODE_LEN, &monster_list_ops);
+
+    const monster_t type = chosen ? chosen->type : MT_MAX;
+
+    g_ptr_array_free(mlist, true);
+
+    return type;
 }
 
 int display_get_count(const char *caption, int value)
@@ -2379,7 +2581,9 @@ int display_get_count(const char *caption, int value)
                     {
                         int cppos = strlen(ivalue) + 1;
 
-                        while (cppos >= ipos)
+                        /* shift the digits from the cursor position on,
+                           including the terminator, one place to the right */
+                        while (cppos > ipos)
                         {
                             ivalue[cppos] = ivalue[cppos - 1];
                             cppos--;
@@ -2394,8 +2598,9 @@ int display_get_count(const char *caption, int value)
                 }
                 else
                 {
-                    /* overwrite */
-                    if (ipos < 8)
+                    /* overwrite; the last byte of the buffer is reserved
+                       for the terminator */
+                    if (ipos < 7)
                     {
                         ivalue[ipos] = key;
                         /* move position */
@@ -4181,7 +4386,14 @@ void display_toggle_fullscreen(bool toggle)
     pdc_screen = SDL_GetWindowSurface(pdc_window);
     pdc_sheight = pdc_screen->h - pdc_xoffset;
     pdc_swidth = pdc_screen->w - pdc_yoffset;
-    resize_term(PDC_get_rows(), PDC_get_columns());
+
+    /* Ensure the window has the required minimum size, as when changing
+       the font: the window may have been shrunk by the user, and the game
+       relies on a screen of at least the default dimensions. */
+    resize_term(
+        max(DEFAULT_ROWS, PDC_get_rows()),
+        max(DEFAULT_COLS, PDC_get_columns())
+    );
 }
 
 void display_change_font()

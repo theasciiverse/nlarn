@@ -24,6 +24,7 @@
 
 #include <errno.h>
 #include <glib.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -229,7 +230,10 @@ game *game_destroy(game *g)
    their identity mapping, which cannot collide with a value carried over
    from the save since no prior entry could have been assigned it. Entries
    whose name is no longer known (the enum member has since been removed)
-   are silently dropped rather than corrupting another entry. */
+   are silently dropped rather than corrupting another entry. The same
+   applies to the enum's _MAX sentinel, which is a known name but not a
+   valid index, and to mapped values outside of the range of the array:
+   these are used as indices into the tables of appearances. */
 #define LOAD_ENUM_MAPPING(save, key, arr, count, EnumType) \
     do { \
         for (int _idx = 0; _idx < (count); _idx++) \
@@ -239,7 +243,9 @@ game *game_destroy(game *g)
         cJSON_ArrayForEach(_entry, _map) \
         { \
             EnumType _id = EnumType##_value(_entry->string); \
-            if (strcmp(EnumType##_string(_id), _entry->string) == 0) \
+            if ((int)_id >= 0 && (int)_id < (count) \
+                    && _entry->valueint >= 0 && _entry->valueint < (count) \
+                    && strcmp(EnumType##_string(_id), _entry->string) == 0) \
                 (arr)[_id] = _entry->valueint; \
         } \
     } while (0)
@@ -620,6 +626,49 @@ static void game_new()
     log_set_time(nlarn->log, nlarn->gtime);
 }
 
+void game_load_abort(const char *fmt, ...)
+{
+    va_list argp;
+
+    va_start(argp, fmt);
+    gchar *reason = g_strdup_vprintf(fmt, argp);
+    va_end(argp);
+
+    /* leave curses mode, otherwise the message would not be visible */
+    display_shutdown();
+    g_printerr("Failed to restore save file \"%s\": %s\n",
+               nlarn_savefile, reason);
+
+    exit(EXIT_FAILURE);
+}
+
+int game_load_enum_check(const char *type, const char *name, int id,
+                         const char *id_name, int max)
+{
+    if (name == NULL)
+        game_load_abort("a value of type %s is missing or not a name.", type);
+
+    /* The name must match the name of the value found for it exactly, as
+       unknown names are mapped to the first member of the enum. */
+    if (id < 0 || id >= max || strcmp(name, id_name) != 0)
+        game_load_abort("\"%s\" is not a valid %s.", name, type);
+
+    return id;
+}
+
+position game_load_position(cJSON *value, const char *what)
+{
+    position pos = pos_invalid;
+
+    if (cJSON_IsNumber(value))
+        pos_val(pos) = value->valueint;
+
+    if (!pos_valid(pos))
+        game_load_abort("the %s is not on the map.", what);
+
+    return pos;
+}
+
 static bool game_load()
 {
     display_window *win = NULL;
@@ -729,15 +778,15 @@ static bool game_load()
     cJSON *obj = cJSON_GetObjectItem(save, "amulet_created");
     cJSON *elem;
     cJSON_ArrayForEach(elem, obj)
-        nlarn->amulet_created[amulet_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(nlarn->amulet_created, amulet_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(save, "armour_created");
     cJSON_ArrayForEach(elem, obj)
-        nlarn->armour_created[armour_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(nlarn->armour_created, armour_t, elem->valuestring);
 
     obj = cJSON_GetObjectItem(save, "weapon_created");
     cJSON_ArrayForEach(elem, obj)
-        nlarn->weapon_created[weapon_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(nlarn->weapon_created, weapon_t, elem->valuestring);
 
     if (cJSON_GetObjectItem(save, "cure_dianthr_created"))
         nlarn->cure_dianthr_created = true;
@@ -759,7 +808,7 @@ static bool game_load()
 
     obj = cJSON_GetObjectItem(save, "monster_genocided");
     cJSON_ArrayForEach(elem, obj)
-        nlarn->monster_genocided[monster_t_value(elem->valuestring)] = true;
+        ENUM_FLAG_SET_BY_NAME(nlarn->monster_genocided, monster_t, elem->valuestring);
 
 
     /* restore effects (have to come first) */
