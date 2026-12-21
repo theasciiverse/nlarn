@@ -1,12 +1,10 @@
 # Asciiverse changes
 
 Upstream: Joachim de Groot's NLarn, github.com/nlarn/nlarn (GPL-3.0-or-later),
-remote `upstream`, branch `master` at `fd0913e` (2026-11-14), merged on
-2026-12-06: the 0.8.0 release of 2026-09-05 and 44 commits since (faster
-path-finding, a better field of view, saved games robust against item
-changes and damaged files, crash and hang fixes). Upstream
-calls this 0.8.1 in development; the game shows `0.8.1-g<commit>`. Our
-work is on the `asciiverse` branch. We build NLarn's terminal (ncurses)
+remote `upstream`, branch `master`: release 0.8.1 (tag `NLarn-0.8.1`,
+2026-12-19), merged on 2026-12-21. It brings dozens of fixes to rules,
+shops, saves and spheres since 0.8.0, and the vorpal blade can behead the
+player. Our work is on the `asciiverse` branch. We build NLarn's terminal (ncurses)
 edition; its SDL window edition is not built.
 
 NLarn already finds its data in `lib/` beside its binary, then in
@@ -27,6 +25,13 @@ how av and the system packages lay it out, so no change was needed there.
   takes those headers too. As a fallback for a build against ncurses 5.7,
   `inc/display.h` defines `BUTTON5_PRESSED` (the wheel turned down) as 0
   when the headers lack it.
+- **Starts on a Mac without Homebrew's ncurses** (`src/display.c`): the
+  macOS build bundles Homebrew's ncurses, which looks for terminal
+  descriptions only under Homebrew's prefix, so on a Mac without it the
+  game stopped with "cannot initialize terminal type". On macOS the
+  terminal edition now adds the system's `/usr/share/terminfo` to
+  `TERMINFO_DIRS` before starting curses (only when `TERMINFO_DIRS` is not
+  already set; ncurses' built-in default stays first).
 - **Builds with musl** (`src/nlarn.c`): the crash handler and the
   assertion handler printed a backtrace with glibc's `execinfo.h`, which
   musl does not have; that part is now used only where the header exists.

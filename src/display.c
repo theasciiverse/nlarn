@@ -128,6 +128,14 @@ void display_init()
     g_setenv("PDC_FONT", font_name, 0);
 #endif
 
+#if defined(__APPLE__) && !defined(SDLPDCURSES)
+    /* The macOS build carries Homebrew's ncurses, which looks for terminal
+     * descriptions only under Homebrew's prefix. Add the system's own
+     * terminfo, so it starts on a Mac without Homebrew's ncurses. The empty
+     * first entry keeps ncurses' built-in default. */
+    g_setenv("TERMINFO_DIRS", ":/usr/share/terminfo", false);
+#endif
+
     /* Start curses mode */
     initscr();
 
