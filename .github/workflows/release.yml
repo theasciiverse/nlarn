@@ -78,6 +78,7 @@ jobs:
           - { target: aarch64-apple-darwin, runner: macos-15 }
           - { target: x86_64-apple-darwin, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +86,11 @@ jobs:
           fetch-depth: 0
 
       - name: Build and package
+        env:
+          # use the runner's glib as it is: Homebrew has no Intel bottles
+          # for its newer dependencies and built them all from source
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
           brew install glib ncurses gettext pkg-config dylibbundler
           export PKG_CONFIG_PATH="$(brew --prefix ncurses)/lib/pkgconfig:$PKG_CONFIG_PATH"
