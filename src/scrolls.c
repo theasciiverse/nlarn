@@ -290,9 +290,9 @@ static int scroll_with_effect(struct player *p, item *r_scroll)
  *
  * @param p The player
  * @param r_scroll The scroll just read
- *
+ * @return The number of annihilated demons.
  */
-static int scroll_annihilate(struct player *p, item *r_scroll __attribute__((unused)))
+static int scroll_annihilate(struct player *p, __attribute__((unused)) item *r_scroll)
 {
     g_assert(p != NULL);
 
@@ -647,9 +647,9 @@ static int scroll_heal_monster(player *p, item *r_scroll __attribute__((unused))
 
     GList *mlist = g_hash_table_get_values(nlarn->monsters);
 
-    do
+    for (GList *iter = mlist; iter != NULL; iter = iter->next)
     {
-        monster *m = (monster *)mlist->data;
+        monster *m = iter->data;
         position mpos = monster_pos(m);
 
         /* find monsters on the same level */
@@ -662,7 +662,6 @@ static int scroll_heal_monster(player *p, item *r_scroll __attribute__((unused))
             }
         }
     }
-    while ((mlist = mlist->next));
 
     if (count > 0)
     {

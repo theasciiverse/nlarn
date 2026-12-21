@@ -30,6 +30,7 @@
 #include <stdlib.h>
 
 #include "random.h"
+#include "game.h"
 
 /* The following code is taken from xoshiro128starstar.c,
  * which is to be found on http://vigna.di.unimi.it/xorshift/ */
@@ -112,6 +113,9 @@ static void rand_seed()
 #endif
     }
 
+    if (!(s[0] | s[1] | s[2] | s[3]))
+        s[0] = 1;
+
     seeded = true;
 }
 
@@ -119,21 +123,34 @@ cJSON* rand_serialize()
 {
     g_assert(seeded == true);
 
-    return cJSON_CreateIntArray((int*)&s, 4);
+    cJSON *state = cJSON_CreateArray();
+    for (guint i = 0; i < G_N_ELEMENTS(s); i++)
+        cJSON_AddItemToArray(state, cJSON_CreateNumber(s[i]));
+    return state;
 }
 
 void rand_deserialize(cJSON *r)
 {
-    g_assert(r != NULL);
-    g_assert(cJSON_GetArraySize(r) == 4);
+    if (!cJSON_IsArray(r) || cJSON_GetArraySize(r) != G_N_ELEMENTS(s))
+        game_load_abort("the random number state must have four words.");
 
-    for (int i = 0; i < 4; i++)
+    for (guint i = 0; i < G_N_ELEMENTS(s); i++)
     {
-        cJSON* it = cJSON_GetArrayItem(r, i);
-        g_assert(cJSON_IsNumber(it));
-        s[i] = (guint64)it->valuedouble;
+        const cJSON *word = cJSON_GetArrayItem(r, i);
+        if (!cJSON_IsNumber(word) || !isfinite(word->valuedouble)
+                || word->valuedouble < G_MININT32 || word->valuedouble > G_MAXUINT32
+                || trunc(word->valuedouble) != word->valuedouble)
+            game_load_abort("a word in the random number state is invalid.");
+
+        /* Older saves represented these same bits as a signed integer. */
+        s[i] = (uint32_t)(int64_t)word->valuedouble;
     }
 
+    if (!(s[0] | s[1] | s[2] | s[3]))
+    {
+        seeded = false;
+        rand_seed();
+    }
     seeded = true;
 }
 
@@ -176,7 +193,7 @@ void shuffle(int array[], int length, int skip)
         array[i] = i;
     }
 
-    for (int i = skip; i < (length / 2); i++)
+    for (int i = skip; i < length - 1; i++)
     {
         /* randomize positions */
         int npos = i + rand_0n(length - i);
@@ -187,11 +204,14 @@ void shuffle(int array[], int length, int skip)
 }
 
 double levy_random(double c, double mu) {
-    double u = (double) rand_0n(UINT32_MAX) / UINT32_MAX;
-    double v = (double) rand_0n(UINT32_MAX) / UINT32_MAX;
+    if (!isfinite(c) || !isfinite(mu) || c <= 0 || mu <= 0)
+        return NAN;
+
+    double u = ((double)rand_0n(UINT32_MAX) + 1) / ((double)UINT32_MAX + 2);
+    double v = ((double)rand_0n(UINT32_MAX) + 1) / ((double)UINT32_MAX + 2);
 
     // Inverse transformation for the Lévy distribution
-    double x = c / pow(cos(G_PI * (v - 0.5)), 2) * pow(sin(G_PI * (u - 0.5)), -2 / mu);
+    double x = c / pow(cos(G_PI * (v - 0.5)), 2) * pow(fabs(sin(G_PI * (u - 0.5))), -2 / mu);
 
     return x;
 }
@@ -200,11 +220,9 @@ int levy_element(int max, double c, double mu) {
     // Generate a random number in the Lévy distribution
     double random_value = levy_random(c, mu);
 
-    int ret = (int)fmod(log(random_value), max);
+    if (max <= 1 || !isfinite(random_value) || random_value <= 0)
+        return 0;
 
-    // Ensure index is valid
-    if (ret < 0) ret = 0;
-    if (ret >= max) ret = max - 1;
-
-    return ret;
+    double index = fmod(log(random_value), max);
+    return index > 0 ? (int)index : 0;
 }

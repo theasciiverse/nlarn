@@ -26,7 +26,7 @@
 #include "spheres.h"
 
 static sphere *sphere_at(const game *g, position pos, const sphere *s);
-static void sphere_hit_owner(const game *g, sphere *s);
+static void sphere_hit_player(const game *g, sphere *s);
 static void sphere_kill_monster(sphere *s, monster *m);
 static void sphere_hit_sphere(const game *g, sphere *s, sphere *other);
 
@@ -94,22 +94,15 @@ void sphere_deserialize(const cJSON *serialized, const game *g)
     g_ptr_array_add(g->spheres, s);
 }
 
-void sphere_move(sphere *s, game *g)
+static void sphere_move(sphere *s, game *g)
 {
     int tries = 0;
     monster *m;
 
     g_assert(s != NULL && g != NULL);
 
-    /* reduce lifetime */
-    s->lifetime--;
-
-    /* sphere has reached end of life */
-    if (s->lifetime == 0)
-    {
-        sphere_destroy(s, g);
+    if (!s->lifetime || --s->lifetime == 0)
         return;
-    }
 
     map *smap = game_map(g, Z(s->pos));
 
@@ -141,10 +134,10 @@ void sphere_move(sphere *s, game *g)
     }
     /* otherwise stand still */
 
-    /* sphere rolled over its creator */
-    if (pos_identical(s->pos, s->owner->pos))
+    /* A sphere can hit the player even if nobody owns it. */
+    if (pos_identical(s->pos, g->p->pos))
     {
-        sphere_hit_owner(g, s);
+        sphere_hit_player(g, s);
         return;
     }
 
@@ -160,7 +153,7 @@ void sphere_move(sphere *s, game *g)
                         monster_get_name_art(m, ART_DEF, GC_NOM, true));
             }
 
-            sphere_destroy(s, g);
+            s->lifetime = 0;
 
             return;
         }
@@ -175,7 +168,7 @@ void sphere_move(sphere *s, game *g)
                         monster_name(m));
             }
 
-            sphere_destroy(s, g);
+            s->lifetime = 0;
 
             return;
         }
@@ -194,6 +187,19 @@ void sphere_move(sphere *s, game *g)
     }
 }
 
+void spheres_move(game *g)
+{
+    /* A collision can retire either the current sphere or another one. */
+    for (guint idx = 0; idx < g->spheres->len; idx++)
+        sphere_move(g_ptr_array_index(g->spheres, idx), g);
+
+    for (guint idx = g->spheres->len; idx > 0; idx--)
+    {
+        sphere *s = g_ptr_array_index(g->spheres, idx - 1);
+        if (!s->lifetime)
+            sphere_destroy(s, g);
+    }
+}
 
 static sphere *sphere_at(const game *g, const position pos, const sphere *s)
 {
@@ -201,32 +207,32 @@ static sphere *sphere_at(const game *g, const position pos, const sphere *s)
     {
         sphere *cs = g_ptr_array_index(g->spheres, idx);
 
-        if (s != cs && pos_identical(cs->pos, pos))
+        if (s != cs && cs->lifetime && pos_identical(cs->pos, pos))
             return cs;
     }
 
     return NULL;
 }
 
-static void sphere_hit_owner(const game *g, sphere *s)
+static void sphere_hit_player(const game *g, sphere *s)
 {
     log_add_entry(nlarn->log, _("You are hit by a sphere of annihilation!"));
 
-    if (player_effect(s->owner, ET_CANCELLATION))
+    if (player_effect(g->p, ET_CANCELLATION))
     {
         /* cancellation protects from spheres */
         log_add_entry(nlarn->log,
                 "As the cancellation takes effect, you "
                 "hear a great earth shaking blast!");
 
-        sphere_destroy(s, g);
+        s->lifetime = 0;
 
         effect *e = player_effect_get(g->p, ET_CANCELLATION);
         player_effect_del(g->p, e);
     }
     else
     {
-        player_die(s->owner, PD_SPHERE, 0);
+        player_die(g->p, PD_SPHERE, 0);
     }
 }
 
@@ -279,6 +285,7 @@ static void sphere_hit_sphere(const game *g, sphere *s, sphere *other)
 
     damage *dam = damage_new(DAM_PHYSICAL, ATT_BREATH, (int)rand_m_n(25,50), DAMO_SPHERE, s);
     monster *m;
+    bool player_hit = false;
 
     for (int y = 0; y < explosion->size_y; y++) {
         for (int x = 0; x < explosion->size_x; x++) {
@@ -292,14 +299,18 @@ static void sphere_hit_sphere(const game *g, sphere *s, sphere *other)
                     monster_damage_take(m, damage_copy(dam));
                 }
 
-                if (pos_identical(pos, nlarn->p->pos)) {
-                    player_damage_take(nlarn->p, damage_copy(dam), PD_SPHERE, 0);
-                }
+                if (pos_identical(pos, g->p->pos))
+                    player_hit = true;
             }
         }
     }
-    damage_free(dam);
+    area_destroy(explosion);
+    s->lifetime = 0;
+    other->lifetime = 0;
 
-    sphere_destroy(s, g);
-    sphere_destroy(other, g);
+    /* Lethal player damage can end the game without returning here. */
+    if (player_hit)
+        player_damage_take(g->p, dam, PD_SPHERE, 0);
+    else
+        damage_free(dam);
 }

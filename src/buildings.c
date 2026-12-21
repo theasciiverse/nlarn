@@ -169,9 +169,6 @@ int building_bank(player *p)
         switch (cmd)
         {
         case 'd': /* deposit */
-            if (inv_length_filtered(p->inventory, item_filter_gold) == 0)
-                break;
-
             amount = display_get_count(_("How many gold pieces do you wish to deposit?"),
                                        player_get_gold(p));
 
@@ -418,7 +415,7 @@ int building_home(player *p)
         }
     }
 
-    if (game_turn(nlarn) > TIMELIMIT)
+    if (game_turn(nlarn) >= TIMELIMIT)
     {
         /* too late, no potion */
         text = g_string_new(msg_died);
@@ -594,7 +591,6 @@ static int building_scribe_scroll(player *p)
     const int turns = 2;
     int i;
     bool split = false;
-    char question[81] = { 0 };
 
     /* check if the player owns a blank scroll */
     if (!inv_length_filtered(p->inventory, item_filter_blank_scroll))
@@ -671,7 +667,7 @@ static int building_scribe_scroll(player *p)
         return turns;
     }
 
-    g_snprintf(question, 80, _("The crafting of a scroll of %s demands a fee of"
+    g_autofree char *question = g_strdup_printf(_("The crafting of a scroll of %s demands a fee of"
         " %d gold.\nWould that be agreeable to you?"),
         noun_phrase(g_dpgettext2(NULL, "scroll", scrolls[i].name),
                     ART_NONE, GC_NOM, false, false), price);
@@ -1136,11 +1132,16 @@ int building_monastery(struct player *p)
             /* The cost of uncursing is 10 percent of item value.
                The item value for cursed items is reduced by 50%,
                hence divide by 5 */
-            int price = (item_price(it) / 5) * (game_difficulty(nlarn) + 1);
-            /* some items are too cheap. */
-            price = max(price, 1);
-            /* Item stacks cost per item. */
-            price *= it->count;
+            guint64 factor = (guint64)MAX(game_difficulty(nlarn), 0) + 1;
+            guint64 unit_price = MAX((guint64)(item_price(it) / 5) * factor, 1);
+
+            if (unit_price > G_MAXUINT || it->count > G_MAXUINT / unit_price
+                    || !building_player_check(p, (guint)(unit_price * it->count)))
+            {
+                display_show_message(title, _("You cannot afford this service."), 0);
+                break;
+            }
+            guint price = unit_price * it->count;
 
             /* the item is governed by "from" (German: dative) */
             gchar *desc = item_describe_gc(it, player_item_identified(p, it),
@@ -1193,15 +1194,23 @@ int building_monastery(struct player *p)
         /* receive healing */
         case 2:
         {
-            /* the price for healing depends on the severity of the injury */
-            int price = (player_get_hp_max(p) - p->hp) * (game_difficulty(nlarn) + 1);
-
-            if (p->hp == player_get_hp_max(p))
+            if (p->hp >= player_get_hp_max(p))
             {
                 display_show_message(title, _("You bear no wounds that require "
                     "our aid."), 0);
                 break;
             }
+
+            /* the price for healing depends on the severity of the injury */
+            guint64 wounds = (gint64)player_get_hp_max(p) - p->hp;
+            guint64 total = wounds * ((guint64)MAX(game_difficulty(nlarn), 0) + 1);
+
+            if (total > G_MAXUINT || !building_player_check(p, (guint)total))
+            {
+                display_show_message(title, _("You cannot afford this service."), 0);
+                break;
+            }
+            guint price = total;
 
             char *question = g_strdup_printf(_("To grant you healing, we humbly "
                 "request a donation of %d gold to our monastery. %s"), price, ayfwt);
@@ -1237,7 +1246,15 @@ int building_monastery(struct player *p)
             if (sel >= 0 && sel < disease_count)
             {
                 effect *e = player_effect_get(p, curable_diseases[sel].et);
-                int price = e->turns * (game_difficulty(nlarn) + 1);
+                guint64 total = (guint64)e->turns
+                    * ((guint64)MAX(game_difficulty(nlarn), 0) + 1);
+
+                if (total > G_MAXUINT || !building_player_check(p, (guint)total))
+                {
+                    display_show_message(title, _("You cannot afford this service."), 0);
+                    break;
+                }
+                guint price = total;
 
                 char *question = g_strdup_printf(_("To cleanse you of %s, we "
                     "humbly request a donation of %d gold to our monastery. "
@@ -1413,7 +1430,6 @@ static void building_item_add(inventory **inv, item *it)
 static void building_item_sell(player *p, inventory **inv, item *it)
 {
     gpointer ioid = NULL; /* oid of purchased item */
-    char text[81];
     gchar *name;
 
     /* The item the player actually bought. Usually this is the passed
@@ -1422,15 +1438,16 @@ static void building_item_sell(player *p, inventory **inv, item *it)
 
     g_assert(p != NULL && it != NULL && it->type > IT_NONE && it->type < IT_MAX);
 
-    guint price = item_price(it);
+    guint count = 1;
+    guint unit_price = item_price(it);
 
     if (it->count > 1)
     {
-        g_snprintf(text, 80, _("How many %s do you want to buy?"),
+        g_autofree char *prompt = g_strdup_printf(_("How many %s do you want to buy?"),
                 it->type == IT_AMMO ? ammo_name_pl(it) : item_name_pl(it->type));
 
         /* get count */
-        guint count = display_get_count(text, it->count);
+        count = display_get_count(prompt, it->count);
 
         if (count > it->count)
         {
@@ -1444,38 +1461,29 @@ static void building_item_sell(player *p, inventory **inv, item *it)
             /* not buying anything */
             return;
         }
-        else if (count < it->count)
-        {
-            /* player wants part of the stock */
-            bought_itm = item_split(it, count);
-        }
-
-        price *= count;
-
-        if (!building_player_check(p, price))
-        {
-            name = item_describe(bought_itm, true, false, true);
-            g_snprintf(text, 80, _("You cannot afford the %d gold for %s."),
-                       price, name);
-            g_free(name);
-
-            display_show_message(NULL, text, 0);
-
-            /* if the item has been split add it to the shop */
-            if (it != bought_itm) inv_add(inv, bought_itm);
-
-            return;
-        }
     }
-    else
+
+    guint64 total = (guint64)unit_price * count;
+    if (total > G_MAXUINT || !building_player_check(p, (guint)total))
+    {
+        display_show_message(NULL, _("You cannot afford this purchase."), 0);
+        return;
+    }
+    guint price = total;
+
+    if (it->count == 1)
     {
         name = item_describe(it, true, true, true);
-        g_snprintf(text, 80, _("Do you want to buy %s for %d gold?"),
-                   name, price);
+        g_autofree char *question = g_strdup_printf(
+                _("Do you want to buy %s for %d gold?"), name, price);
         g_free(name);
 
-        if (!display_get_yesno(text, NULL, NULL, NULL))
+        if (!display_get_yesno(question, NULL, NULL, NULL))
             return;
+    }
+    else if (count < it->count)
+    {
+        bought_itm = item_split(it, count);
     }
 
     /* prepare the item description for logging later */
@@ -1513,6 +1521,7 @@ static void building_item_sell(player *p, inventory **inv, item *it)
         /* item has not been added to player's inventory */
         /* if the item has been split, return it to the shop */
         if (it != bought_itm) inv_add(inv, bought_itm);
+        g_free(name);
         return;
     }
 
@@ -1645,7 +1654,6 @@ static void building_item_repair(player *p, inventory **inv __attribute__((unuse
 static void building_item_buy(player *p, inventory **inv, item *it)
 {
     guint count = 0;
-    char question[121];
     gchar *name;
 
     g_assert(p != NULL && it != NULL && it->type > IT_NONE && it->type < IT_MAX);
@@ -1672,7 +1680,8 @@ static void building_item_buy(player *p, inventory **inv, item *it)
 
     if (it->count > 1)
     {
-        g_snprintf(question, 120, _("How many %s do you want to sell for %d gold?"),
+        g_autofree char *question = g_strdup_printf(
+                _("How many %s do you want to sell for %d gold?"),
                 it->type == IT_AMMO ? ammo_name_pl(it) : item_name_pl(it->type), price);
 
         /* get count */
@@ -1693,8 +1702,8 @@ static void building_item_buy(player *p, inventory **inv, item *it)
     {
         count = 1;
         name = item_describe(it, player_item_known(p, it), true, true);
-        g_snprintf(question, 120, _("Do you want to sell %s for %d gold?"),
-                   name, price);
+        g_autofree char *question = g_strdup_printf(
+                _("Do you want to sell %s for %d gold?"), name, price);
 
         g_free(name);
 

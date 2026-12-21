@@ -187,10 +187,7 @@ void container_item_add(player *p, inventory **inv, item *element)
         }
     }
 
-    /* mute the log if the container is in the player's inventory.
-       otherwise mindless burdened status messages would appear */
-    if (carried_container) log_disable(nlarn->log);
-
+    guint count = element->count;
     if (element->count > 1)
     {
         /* use the item type plural name except for ammunition */
@@ -199,7 +196,7 @@ void container_item_add(player *p, inventory **inv, item *element)
                     ? ammo_name_pl(element) : item_name_pl(element->type),
                 container_desc);
 
-        guint count = display_get_count(q, element->count);
+        count = display_get_count(q, element->count);
         g_free(q);
 
         if (count == 0)
@@ -207,21 +204,18 @@ void container_item_add(player *p, inventory **inv, item *element)
             g_free(container_desc);
             return;
         }
+    }
 
-        if (count < element->count)
-        {
-            /* replace element with a copy of element with the chosen amount */
-            element = item_split(element, count);
-        }
-        else
-        {
-            /* remove the entire item from the player's inventory */
-            inv_del_element(&p->inventory, element);
-        }
+    /* Suppress transient burden messages while removing the stack. */
+    if (carried_container) log_disable(nlarn->log);
+
+    if (count < element->count)
+    {
+        element = item_split(element, count);
     }
     else
     {
-        /* remove the item from the player's inventory */
+        /* remove the entire stack from the player's inventory */
         inv_del_element(&p->inventory, element);
     }
 
@@ -398,7 +392,7 @@ bool container_untrap(player *p)
     g_free(desc);
     desc = item_describe_gc(container, true, true, true, GC_DAT);
 
-    guint prop = (2 * player_get_dex(p)) + p->level;
+    gint64 prop = 2 * (gint64)player_get_dex(p) + p->level;
     log_add_entry(nlarn->log, _("You try to disarm the trap on %s."), desc);
     /*
        Time usage: container type * 2:
@@ -464,7 +458,7 @@ static bool container_trigger_trap(player *p, item *container, bool force)
 
     /* if player knows that the container is trapped,
      * the chance to trigger the trap is lowered */
-    if (!force && container->blessed_known && chance(3 * player_get_dex(p)))
+    if (!force && container->blessed_known && chance(3 * (gint64)player_get_dex(p)))
     {
         /* the container is governed by "the trap on" (German: dative) */
         gchar *idesc = item_describe_gc(container, false, true, true, GC_DAT);

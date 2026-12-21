@@ -1080,9 +1080,9 @@ monster *monster_new_by_level(position pos)
 
         int monster_id_min;
 
-        if (chance(2 * game_difficulty(nlarn)))
+        if (chance(2 * (gint64)game_difficulty(nlarn)))
             maxstep += 2;
-        else if (chance(7 * (game_difficulty(nlarn) + 1)))
+        else if (chance(7 * ((gint64)game_difficulty(nlarn) + 1)))
             maxstep++;
         else if (chance(10))
             minstep--;
@@ -2332,15 +2332,30 @@ void monster_player_attack(monster *m, player *p)
     if (dam->type == DAM_DEC_RND)
         dam->type = rand_m_n(DAM_DEC_CON, DAM_DEC_RND);
 
+    bool beheaded = false;
     /* set damage for weapon attacks */
     if (att.type == ATT_WEAPON)
     {
         /* make monster size affect weapon damage */
-        /* FIXME: handle the vorpal blade */
-        dam->amount  = (m->eq_weapon != NULL) ? weapon_damage(m->eq_weapon) : 1
-                        + (int)rand_0n(game_difficulty(nlarn) + 2)
-                        + monster_level(m)
-                        + 2 * ((monster_size(m) - MEDIUM)) / 25;
+        int base = m->eq_weapon ? weapon_damage(m->eq_weapon) : 1;
+        dam->amount = base + (int)rand_0n(game_difficulty(nlarn) + 2)
+                      + monster_level(m) + 2 * (monster_size(m) - MEDIUM) / 25;
+
+        /* the vorpal blade has a chance to behead the player */
+        if (m->eq_weapon && m->eq_weapon->id == WT_VORPALBLADE && chance(5))
+        {
+            const int INSTANT_KILL = 10000;
+
+            gchar *wdesc = item_describe_gc(m->eq_weapon,
+                    player_item_known(p, m->eq_weapon), true, true, GC_DAT);
+
+            log_add_entry(nlarn->log, _("%s beheads you with %s!"),
+                          monster_get_name_art(m, ART_DEF, GC_NOM, true), wdesc);
+            g_free(wdesc);
+
+            dam->amount = INSTANT_KILL;
+            beheaded = true;
+        }
     }
     else if (dam->type == DAM_PHYSICAL)
     {
@@ -2402,7 +2417,7 @@ void monster_player_attack(monster *m, player *p)
         break;
 
     default:
-        if (att.type != ATT_GAZE || !player_effect(p, ET_BLINDNESS))
+        if (!beheaded && (att.type != ATT_GAZE || !player_effect(p, ET_BLINDNESS)))
         {
             /* log the attack */
             log_add_entry(nlarn->log, _("%s %s you."), monster_get_name_art(m, ART_DEF, GC_NOM, true),
@@ -3034,8 +3049,10 @@ void monster_genocide(monster_t monster_id)
     for (GList *iter = mlist; iter != NULL; iter = iter->next)
     {
         monster *monst = (monster *)iter->data;
-        if (monster_is_genocided(monst->type))
+        if (monster_is_genocided(monst->type) && monst->hp > 0)
         {
+            map_set_monster_at(monster_map(monst), monst->pos, NULL);
+
             /* add the monster to the game's list of dead monsters */
             g_ptr_array_add(nlarn->dead_monsters, monst);
         }
@@ -4152,9 +4169,9 @@ inline int monster_ac(monster *m)
 
 inline guint monster_int(monster *m)
 {
-    return monster_data[m->type].intelligence
-            + monster_effect(m, ET_HEROISM)
-            - monster_effect(m, ET_DIZZINESS);
+    int intelligence = monster_data[m->type].intelligence
+        + monster_effect(m, ET_HEROISM) - monster_effect(m, ET_DIZZINESS);
+    return MAX(0, intelligence);
 }
 
 inline int monster_gold_chance(monster *m)

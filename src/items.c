@@ -411,26 +411,20 @@ item *item_copy(item *original)
     item *nitem = g_malloc0(sizeof(item));
     memcpy(nitem, original, sizeof(item));
 
-    /* copy effects */
     nitem->effects = NULL;
+    nitem->content = NULL;
+    nitem->notes = g_strdup(original->notes);
+    nitem->oid = game_item_register(nlarn, nitem);
 
     if (original->effects != NULL)
     {
         for (guint idx = 0; idx < original->effects->len; idx++)
         {
-            effect *e = g_ptr_array_index(original->effects, idx);
-            effect *ne = effect_copy(e);
-
-            ne->item = nitem;
-            item_effect_add(nitem, ne);
+            gpointer oid = g_ptr_array_index(original->effects, idx);
+            effect *e = game_effect_get(nlarn, oid);
+            item_effect_add(nitem, effect_copy(e));
         }
     }
-
-    /* reset inventory */
-    nitem->content = NULL;
-
-    /* register copy with game */
-    nitem->oid = game_item_register(nlarn, nitem);
 
     return nitem;
 }
@@ -679,24 +673,35 @@ int item_compare(item *a, item *b)
         return true;
     }
 
+    if (g_strcmp0(a->notes, b->notes) != 0)
+    {
+        return false;
+    }
+
     /* as count can be different for equal items, save count of b */
     int tmp_count = b->count;
     b->count = a->count;
 
-    /* store oids (never identical!) */
+    /* store oids and note pointers (never identical for distinct items) */
     gpointer oid_a = a->oid;
     gpointer oid_b = b->oid;
+    char *notes_a = a->notes;
+    char *notes_b = b->notes;
 
     a->oid = NULL;
     b->oid = NULL;
+    a->notes = NULL;
+    b->notes = NULL;
 
     int result = (memcmp(a, b, sizeof(item)) == 0);
 
     b->count = tmp_count;
 
-    /* restore oids */
+    /* restore oids and note pointers */
     a->oid = oid_a;
     b->oid = oid_b;
+    a->notes = notes_a;
+    b->notes = notes_b;
 
     return result;
 }

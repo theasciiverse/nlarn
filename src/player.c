@@ -622,6 +622,20 @@ cJSON *player_serialize(player *p)
     return pser;
 }
 
+static guint player_load_experience(const cJSON *obj, const char *name)
+{
+    const cJSON *number = cJSON_GetObjectItem(obj, name);
+    if (!cJSON_IsNumber(number) || !(number->valuedouble >= 0
+            && number->valuedouble <= G_MAXUINT))
+        game_load_abort("the player %s is out of range.", name);
+
+    guint experience = (guint)number->valuedouble;
+    if (number->valuedouble != experience)
+        game_load_abort("the player %s must be a whole number.", name);
+
+    return experience;
+}
+
 player *player_deserialize(cJSON *pser)
 {
     cJSON *elem;
@@ -651,8 +665,14 @@ player *player_deserialize(cJSON *pser)
     cJSON *godly_obj = cJSON_GetObjectItem(pser, "godly_goodwill");
     p->godly_goodwill = godly_obj != NULL ? godly_obj->valueint : 0;
 
-    p->experience = cJSON_GetObjectItem(pser, "experience")->valueint;
-    p->level = cJSON_GetObjectItem(pser, "level")->valueint;
+    p->experience = player_load_experience(pser, "experience");
+
+    const cJSON *level = cJSON_GetObjectItem(pser, "level");
+    if (!cJSON_IsNumber(level) || level->valueint < 1
+            || level->valuedouble != level->valueint
+            || level->valuedouble > G_N_ELEMENTS(player_level_desc))
+        game_load_abort("the player level is out of range.");
+    p->level = level->valueint;
 
     p->speed = cJSON_GetObjectItem(pser, "speed")->valueint;
     p->movement = cJSON_GetObjectItem(pser, "movement")->valueint;
@@ -835,7 +855,7 @@ player *player_deserialize(cJSON *pser)
     p->stats.gold_spent_taxes     = cJSON_GetObjectItem(obj, "gold_spent_taxes")->valueint;
 
     p->stats.max_level = cJSON_GetObjectItem(obj, "max_level")->valueint;
-    p->stats.max_xp = cJSON_GetObjectItem(obj, "max_xp")->valueint;
+    p->stats.max_xp = player_load_experience(obj, "max_xp");
 
     p->stats.str_orig = cJSON_GetObjectItem(obj, "str_orig")->valueint;
     p->stats.int_orig = cJSON_GetObjectItem(obj, "int_orig")->valueint;
@@ -849,10 +869,8 @@ player *player_deserialize(cJSON *pser)
     return p;
 }
 
-static void player_effects_expire(gpointer effect_id, gpointer pptr)
+static void player_effect_tick(player *p, effect *e)
 {
-    effect *e = game_effect_get(nlarn, effect_id);
-    player *p = (player *)pptr;
 
     /* trapped counter only reduces on movement */
     if (e->type != ET_TRAPPED && effect_expire(e) == -1)
@@ -876,6 +894,22 @@ static void player_effects_expire(gpointer effect_id, gpointer pptr)
             if (interrupt_actions)
                 p->attacked = true;
         }
+    }
+}
+
+static void player_effects_expire(player *p)
+{
+    if (!p->effects->len)
+        return;
+
+    /* Effect removal can also change the burden effects. Tick the
+       original IDs once and skip any that have since been removed. */
+    g_autoptr(GPtrArray) effects = g_ptr_array_copy(p->effects, NULL, NULL);
+    for (guint idx = 0; idx < effects->len; idx++)
+    {
+        gpointer oid = g_ptr_array_index(effects, idx);
+        if (g_ptr_array_find(p->effects, oid, NULL))
+            player_effect_tick(p, game_effect_get(nlarn, oid));
     }
 }
 
@@ -955,7 +989,7 @@ bool player_make_move(player *p, guint turns, bool interruptible, const char *de
             game_spin_the_wheel(nlarn);
 
             /* expire temporary effects */
-            g_ptr_array_foreach(p->effects, player_effects_expire, p);
+            player_effects_expire(p);
 
             /* handle regeneration */
             if (p->regen_counter == 0)
@@ -1283,7 +1317,9 @@ guint64 player_calc_score(player *p, int won)
     g_assert (p != NULL);
 
     /* money */
-    score = player_get_gold(p) + p->bank_account - p->outstanding_taxes;
+    guint64 assets = (guint64)player_get_gold(p) + p->bank_account;
+    if (assets > p->outstanding_taxes)
+        score = assets - p->outstanding_taxes;
 
     /* value of equipment */
     for (guint idx = 0; idx < inv_length(p->inventory); idx++)
@@ -1840,10 +1876,10 @@ void player_level_gain(player *p, int count)
 {
     g_assert(p != NULL && count > 0);
 
-    /* experience level 100 is the end of the career */
-    if (p->level == 100)
+    if (p->level >= G_N_ELEMENTS(player_level_desc))
         return;
 
+    count = MIN((guint)count, G_N_ELEMENTS(player_level_desc) - p->level);
     const char *desc_orig = player_get_level_desc(p);
 
     p->level += count;
@@ -1922,15 +1958,16 @@ void player_exp_gain(player *p, int count)
     if (count <= 0)
         return;
 
-    int numlevels = 0;
+    guint numlevels = 0;
 
     g_assert(p != NULL);
-    p->experience += count;
+    p->experience = MIN((guint64)p->experience + count, G_MAXUINT);
 
     if (p->stats.max_xp < p->experience)
         p->stats.max_xp = p->experience;
 
-    while (player_lvl_exp[p->level + numlevels] <= p->experience)
+    while (p->level + numlevels < G_N_ELEMENTS(player_level_desc)
+            && player_lvl_exp[p->level + numlevels] <= p->experience)
         numlevels++;
 
     if (numlevels)
@@ -2034,12 +2071,12 @@ static void player_apply_poison(player *p, int amount, player_cod cause_type, in
 
 static void player_apply_stat_drain(player *p, effect_t et, int chance_pct)
 {
-    if (!player_effect(p, ET_SUSTAINMENT)
-        && chance(chance_pct -= player_get_con(p)))
+    gint64 probability = (gint64)chance_pct - player_get_con(p);
+
+    if (!player_effect(p, ET_SUSTAINMENT) && chance(probability))
     {
         effect *e = effect_new(et);
-        /* the default number of turns is 1 */
-        e->turns = chance_pct * 5;
+        e->turns = MIN(probability, 100) * 5;
         (void)player_effect_add(p, e);
 
         switch (et)
@@ -2322,7 +2359,7 @@ void player_damage_take(player *p, damage *dam, player_cod cause_type, int cause
 
     case DAM_CONFUSION:
         /* check if the player succumbs to the monster's stare */
-        if (chance(damage_amount - player_get_int(p)))
+        if (chance((gint64)damage_amount - player_get_int(p)))
         {
             player_effect_add(p, effect_new(ET_CONFUSION));
         }
@@ -2335,7 +2372,7 @@ void player_damage_take(player *p, damage *dam, player_cod cause_type, int cause
 
     case DAM_PARALYSIS:
         /* check if the player succumbs to the monster's stare */
-        if (chance(damage_amount - player_get_int(p)))
+        if (chance((gint64)damage_amount - player_get_int(p)))
         {
             player_effect_add(p, effect_new(ET_PARALYSIS));
         }
@@ -2357,7 +2394,7 @@ void player_damage_take(player *p, damage *dam, player_cod cause_type, int cause
 
     case DAM_DRAIN_LIFE:
         if (player_effect(p, ET_UNDEAD_PROTECTION)
-                || !chance(damage_amount - player_get_wis(p)))
+                || !chance((gint64)damage_amount - player_get_wis(p)))
         {
             /* undead protection cancels drain life attacks */
             log_add_entry(nlarn->log, _("You are not affected."));
@@ -2408,10 +2445,8 @@ int player_hp_max_lose(player *p, int count)
 {
     g_assert(p != NULL);
 
-    p->hp_max -= count;
-
-    if (p->hp_max < 1)
-        p->hp_max = 1;
+    if (count > 0)
+        p->hp_max = (guint)count < p->hp_max ? p->hp_max - count : 1;
 
     if (p->hp > (int)p->hp_max)
         p->hp = p->hp_max;
@@ -2455,10 +2490,8 @@ int player_mp_max_lose(player *p, int count)
 {
     g_assert(p != NULL);
 
-    p->mp_max -= count;
-
-    if (p->mp_max < 1)
-        p->mp_max = 1;
+    if (count > 0)
+        p->mp_max = (guint)count < p->mp_max ? p->mp_max - count : 1;
 
     if (p->mp > (int)p->mp_max)
         p->mp = p->mp_max;
@@ -2527,10 +2560,13 @@ effect *player_effect_add(player *p, effect *e)
             break;
 
         case ET_INC_EXP:
-            /* looks like a reasonable amount */
-            player_exp_gain(p, rand_1n(player_lvl_exp[p->level - 1]
-                                    - player_lvl_exp[p->level - 2]));
+        {
+            /* Use the first level interval when the player starts at level 1. */
+            guint level = MAX(p->level, 2);
+            player_exp_gain(p, rand_1n(player_lvl_exp[level - 1]
+                                    - player_lvl_exp[level - 2]));
             break;
+        }
 
         case ET_INC_HP:
         case ET_MAX_HP:
@@ -2581,24 +2617,24 @@ effect *player_effect_add(player *p, effect *e)
             break;
 
         case ET_DEC_CON:
-            p->constitution -= e->amount;
+            p->constitution = CLAMP((gint64)p->constitution - e->amount, 1, G_MAXUINT);
             break;
 
         case ET_DEC_DEX:
-            p->dexterity -= e->amount;
+            p->dexterity = CLAMP((gint64)p->dexterity - e->amount, 1, G_MAXUINT);
             break;
 
         case ET_DEC_INT:
-            p->intelligence -= e->amount;
+            p->intelligence = CLAMP((gint64)p->intelligence - e->amount, 1, G_MAXUINT);
             break;
 
         case ET_DEC_STR:
-            p->strength -= e->amount;
+            p->strength = CLAMP((gint64)p->strength - e->amount, 1, G_MAXUINT);
             player_inv_weight_recalc(p->inventory, NULL);
             break;
 
         case ET_DEC_WIS:
-            p->wisdom -= e->amount;
+            p->wisdom = CLAMP((gint64)p->wisdom - e->amount, 1, G_MAXUINT);
             break;
 
         case ET_DEC_RND:
@@ -3892,12 +3928,11 @@ void player_item_use(player *p, inventory **inv __attribute__((unused)), item *i
 
     g_assert(p != NULL && it != NULL && it->type > IT_NONE && it->type < IT_MAX);
 
-    /* hide windows */
-    display_windows_hide();
-
     /* Check if the player is able to move. */
     if (!player_movement_possible(p))
         return;
+
+    display_windows_hide();
 
     switch (it->type)
     {
@@ -3917,9 +3952,8 @@ void player_item_use(player *p, inventory **inv __attribute__((unused)), item *i
         break;
 
     default:
-        /* NOP */
+        display_windows_show();
         return;
-        break;
     }
 
     if (result.identified)
@@ -4210,6 +4244,8 @@ void player_item_notes(player *p, inventory **inv __attribute__((unused)), item 
     g_free(it->notes);
     it->notes = temp;
 
+    player_item_remerge(p, it);
+
     g_free(caption);
 }
 
@@ -4477,53 +4513,40 @@ guint player_get_gold(player *p)
     return gold;
 }
 
+/* Return the amount still owed after using this inventory's gold stack. */
+static guint player_spend_gold_stack(inventory **inv, guint amount)
+{
+    if (!amount || !inv_length_filtered(*inv, item_filter_gold))
+        return amount;
+
+    item *gold = inv_get_filtered(*inv, 0, item_filter_gold);
+    if (amount < gold->count)
+    {
+        gold->count -= amount;
+        return 0;
+    }
+
+    if (inv_del_element(inv, gold))
+    {
+        amount -= gold->count;
+        item_destroy(gold);
+    }
+    return amount;
+}
+
 void player_remove_gold(player *p, guint amount)
 {
     g_assert(p != NULL);
 
-    /* gold stacks, thus there can only be one item in the inventory */
-    if (inv_length_filtered(p->inventory, item_filter_gold))
-    {
-        item *i = inv_get_filtered(p->inventory, 0, item_filter_gold);
+    amount = player_spend_gold_stack(&p->inventory, amount);
+    guint containers = inv_length_filtered(p->inventory, item_filter_container);
 
-        if (amount >= i->count)
-        {
-            amount -= i->count;
-            inv_del_element(&p->inventory, i);
-        }
-        else
-        {
-            i->count -= amount;
-            goto done;
-        }
+    for (guint idx = 0; amount && idx < containers; idx++)
+    {
+        item *container = inv_get_filtered(p->inventory, idx, item_filter_container);
+        amount = player_spend_gold_stack(&container->content, amount);
     }
 
-    for (guint idx = 0;
-         idx < inv_length_filtered(p->inventory, item_filter_container);
-         idx++)
-    {
-        item *i = inv_get_filtered(p->inventory, idx, item_filter_container);
-
-        if (inv_length_filtered(i->content, item_filter_gold))
-        {
-            i = inv_get_filtered(i->content, 0, item_filter_gold);
-
-            if (amount >= i->count)
-            {
-                amount -= i->count;
-                inv_del_element(&p->inventory, i);
-            }
-            else
-            {
-                i->count -= amount;
-                goto done;
-            }
-        }
-    }
-
-    /* yes, I _do_ _know_ that goto is evil */
-done:
-    /* force recalculation of inventory weight */
     player_inv_weight_recalc(p->inventory, NULL);
 }
 
@@ -4574,7 +4597,7 @@ void player_search(player *p)
         {
             /* found an unknown trap - determine the chance that
              * the player can find it */
-            int prop = (trap_chance(tt) / 2) + player_get_int(p);
+            gint64 prop = (trap_chance(tt) / 2) + (gint64)player_get_int(p);
 
             if (chance(prop))
             {
@@ -4596,7 +4619,7 @@ void player_search(player *p)
                 item *c = inv_get_filtered(*ti, idx, item_filter_container);
 
                 /* the chance that the player discovers the trap is 3 * int */
-                if (c->cursed && !c->blessed_known && chance(player_get_int(p) * 3))
+                if (c->cursed && !c->blessed_known && chance((gint64)player_get_int(p) * 3))
                 {
                     gchar *idesc = item_describe(c, false, true, true);
                     /* the container is cursed */

@@ -375,8 +375,6 @@ book_obfuscation[SP_MAX] =
 };
 
 /* the last cast spell */
-static spell *last_spell = NULL;
-
 /* local functions */
 static int spell_cast(player *p, spell *s);
 static void spell_print_success_message(spell *s, monster *m);
@@ -530,13 +528,13 @@ int spell_cast_new(struct player *p, spell_t type, int (*filter)(spell *))
     }
 
     /* show spell selection dialogue */
-    last_spell = display_spell_select(_("Select a spell to cast"), p, type, filter);
+    p->last_spell = display_spell_select(_("Select a spell to cast"), p, type, filter);
 
     /* player aborted spell selection by pressing ESC */
-    if (!last_spell)
+    if (!p->last_spell)
         return 0;
 
-    return spell_cast(p, last_spell);
+    return spell_cast(p, p->last_spell);
 }
 
 int spell_cast_previous(struct player *p)
@@ -549,12 +547,12 @@ int spell_cast_previous(struct player *p)
     }
 
     /* not cast any spell before */
-    if (!last_spell)
+    if (!p->last_spell)
     {
         return spell_cast_new(p, SC_MAX, NULL);
     }
 
-    return spell_cast(p, last_spell);
+    return spell_cast(p, p->last_spell);
 }
 
 int spell_learn(player *p, spell_id spell_type)
@@ -797,7 +795,7 @@ static bool spell_type_point(spell *s, struct player *p)
     {
         /* charm monster */
     case SP_CHM:
-        if ((rand_m_n(5, 30) * (monster_level(m) - player_get_wis(p))) < 30)
+        if ((gint64)rand_m_n(5, 30) * (monster_level(m) - (gint64)player_get_wis(p)) < 30)
         {
             e = effect_new(spell_effect(s));
             e->turns *= s->knowledge;
@@ -842,7 +840,7 @@ static bool spell_type_point(spell *s, struct player *p)
             if (damage_amount < 1) damage_amount = 1;
 
             /* If gods are angry (negative goodwill), risk backlash */
-            if (p->godly_goodwill < 0 && chance(-p->godly_goodwill))
+            if (p->godly_goodwill < 0 && chance(-(gint64)p->godly_goodwill))
             {
                 /* Backlash: player takes damage instead */
                 log_add_entry(nlarn->log, _("The gods are angry! The spell backfires!"));
@@ -862,7 +860,7 @@ static bool spell_type_point(spell *s, struct player *p)
 
         /* polymorph */
     case SP_PLY:
-        if (chance(5 * max(1, monster_level(m) - 2 * s->knowledge)))
+        if (chance(5 * MAX(1, monster_level(m) - 2 * (gint64)s->knowledge)))
         {
             /* It didn't work */
             spell_print_failure_message(s, m);
@@ -985,7 +983,7 @@ static bool spell_type_flood(spell *s, struct player *p)
 {
     char buffer[81];
     int radius = 0;
-    int amount = 0;
+    guint64 amount = 0;
     map_tile_t type = LT_NONE;
 
     g_assert(s != NULL && p != NULL && (spell_type(s) == SC_FLOOD));
@@ -1006,19 +1004,19 @@ static bool spell_type_flood(spell *s, struct player *p)
     case SP_CKL:
         radius = 3;
         type = LT_CLOUD;
-        amount = (10 * s->knowledge) + p->level;
+        amount = (guint64)10 * s->knowledge + p->level;
         break;
 
     case SP_FLO:
         radius = 4;
         type = LT_WATER;
-        amount = (25 * s->knowledge) + p->level;
+        amount = (guint64)25 * s->knowledge + p->level;
         break;
 
     case SP_MFI:
         radius = 4;
         type = LT_FIRE;
-        amount = (20 * s->knowledge) + p->level;
+        amount = (guint64)20 * s->knowledge + p->level;
         break;
 
     default:
@@ -1038,7 +1036,7 @@ static bool spell_type_flood(spell *s, struct player *p)
         return false;
     }
 
-    map_set_tiletype(game_map(nlarn, Z(pos)), range, type, amount);
+    map_set_tiletype(game_map(nlarn, Z(pos)), range, type, MIN(amount, G_MAXUINT32));
     area_destroy(range);
 
     return true;
@@ -1123,7 +1121,7 @@ static bool spell_alter_reality(spell *s, player *p)
     map_destroy(game_map(nlarn, Z(p->pos)));
 
     /* create new map */
-    map *nlevel = nlarn->maps[Z(p->pos)] = map_new(Z(p->pos), nlarn_mazefile);
+    map *nlevel = map_new(Z(p->pos), nlarn_mazefile);
 
     /* reposition player (if needed) */
     if (!map_pos_passable(nlevel, p->pos))
@@ -1246,7 +1244,8 @@ static bool spell_phantasmal_forces(spell *s, struct player *p)
         return false;
     }
 
-    if ((player_get_int(p) + s->knowledge - game_difficulty(nlarn)) > monster_int(m))
+    gint64 power = (gint64)player_get_int(p) + s->knowledge - game_difficulty(nlarn);
+    if (power > (gint64)monster_int(m))
     {
         if (monster_in_sight(m))
         {
@@ -1291,7 +1290,7 @@ static bool spell_scare_monsters(spell *s, struct player *p)
         {
             X(pos) = x;
 
-            if (!pos_valid(pos))
+            if (!pos_valid(pos) || !area_pos_get(a, pos))
             {
                 /* possibly reached the level boundary */
                 continue;
@@ -1300,7 +1299,7 @@ static bool spell_scare_monsters(spell *s, struct player *p)
             monster *m = map_get_monster_at(cmap, pos);
 
             /* no monster at position? */
-            if (m == NULL) continue;
+            if (m == NULL || !map_pos_is_visible(cmap, p->pos, pos)) continue;
 
             /* there is a monster, check if it is affected */
             if (player_get_int(p) > (int)monster_int(m))
@@ -1441,29 +1440,31 @@ static bool spell_drain_life(spell *s __attribute__((unused)), struct player *p)
         {
             X(pos) = x;
 
-            if (!pos_valid(pos))
+            if (!pos_valid(pos) || !area_pos_get(a, pos))
             {
                 continue;
             }
 
             monster *m = map_get_monster_at(cmap, pos);
 
-            if (m == NULL) continue;
+            if (m == NULL || !map_pos_is_visible(cmap, p->pos, pos)) continue;
 
             if (p->godly_goodwill < 50)
             {
                 /* Goodwill < 50: monsters GAIN HP */
                 monster_hp_inc(m, total_damage);
-                log_add_entry(nlarn->log, _("%s gains health from your sacrifice!"),
-                              monster_get_name_art(m, ART_DEF, GC_NOM, true));
+                if (monster_in_sight(m))
+                    log_add_entry(nlarn->log, _("%s gains health from your sacrifice!"),
+                                  monster_get_name_art(m, ART_DEF, GC_NOM, true));
             }
             else
             {
                 /* Normal: deal damage */
-                monster_damage_take(m, damage_new(DAM_MAGICAL, ATT_MAGIC, total_damage,
+                m = monster_damage_take(m, damage_new(DAM_MAGICAL, ATT_MAGIC, total_damage,
                                         DAMO_PLAYER, p));
-                log_add_entry(nlarn->log, _("%s is drained by your sacrifice!"),
-                              monster_get_name_art(m, ART_DEF, GC_NOM, true));
+                if (m && monster_in_sight(m))
+                    log_add_entry(nlarn->log, _("%s is drained by your sacrifice!"),
+                                  monster_get_name_art(m, ART_DEF, GC_NOM, true));
             }
             count++;
         }
@@ -1682,6 +1683,9 @@ static bool spell_permanence(spell *s __attribute__((unused)), struct player *p)
     {
         log_add_entry(nlarn->log, _("You have forgotten how to cast %s."),
                       spell_name(bound));
+
+        if (p->last_spell == bound)
+            p->last_spell = NULL;
 
         g_ptr_array_remove(p->known_spells, bound);
     }
