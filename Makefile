@@ -60,10 +60,15 @@ DEFINES += -DG_DISABLE_DEPRECATED
 CFLAGS  += -std=c99 -Wall -Wextra -Iinc -Iinc/external
 LDFLAGS += -lz -lm
 
-ifneq (,$(findstring UCRT64, $(MSYSTEM)))
+ifneq (,$(filter UCRT64 CLANGARM64,$(MSYSTEM)))
   # Settings specific to Windows.
+  ifeq (Y, $(WINCONPDCURSES))
+    # the terminal edition: PDCurses' Windows console port
+    DLLS := libglib-2.0-0.dll libiconv-2.dll libintl-8.dll libpcre2-8-0.dll
+    DLLS += libwinpthread-1.dll zlib1.dll
+  else
   ifneq (Y, $(SDLPDCURSES))
-    $(error Building without SDLPDCURSES is not supported on Windows.)
+    $(error Building without SDLPDCURSES or WINCONPDCURSES is not supported on Windows.)
   endif
 
   DLLS := libbrotlicommon.dll libbrotlidec.dll libbz2-1.dll libfreetype-6.dll
@@ -72,6 +77,7 @@ ifneq (,$(findstring UCRT64, $(MSYSTEM)))
   DLLS += libpng16-16.dll libstdc++-6.dll libwinpthread-1.dll
   DLLS += SDL2.dll SDL2_ttf.dll zlib1.dll
   LIBFILES := lib/nlarn-128.bmp
+  endif
 
   # Fake the content of the OS var to make it more common
   # (otherwise packages would have silly names)
@@ -101,13 +107,17 @@ CFLAGS  += $(shell pkg-config --cflags glib-2.0)
 LDFLAGS += $(shell pkg-config --libs glib-2.0)
 
 # Unless requested otherwise build with curses.
-ifneq ($(SDLPDCURSES),Y)
-	LDFLAGS += $(shell pkg-config --libs ncursesw panelw)
-else
+ifeq ($(SDLPDCURSES),Y)
 	PDCLIB   := PDCurses/sdl2/pdcurses.a
 	CFLAGS   += $(shell pkg-config --cflags SDL2_ttf) -IPDCurses -DSDLPDCURSES
 	LDFLAGS  += $(shell pkg-config --libs SDL2_ttf )
 	LIBFILES += lib/FiraMono-Medium.otf
+else ifeq ($(WINCONPDCURSES),Y)
+	# the terminal edition on Windows, in the console
+	PDCLIB   := PDCurses/wincon/pdcurses.a
+	CFLAGS   += -IPDCurses -DPDC_WIDE -DPDC_FORCE_UTF8 -DPDC_NCMOUSE
+else
+	LDFLAGS += $(shell pkg-config --libs ncursesw panelw)
 endif
 
 # System-wide installation on *nix
@@ -218,7 +228,7 @@ $(RESOURCES): %.res: %.rc
 $(PDCLIB):
 	git submodule init
 	git submodule update --recommend-shallow
-	$(MAKE) -C PDCurses/sdl2 WIDE=Y UTF8=Y libs
+	$(MAKE) -C $(dir $(PDCLIB)) CC=$(CC) WIDE=Y UTF8=Y libs
 
 dist: clean $(MOFILES) $(SRCPKG) $(PACKAGE) $(INSTALLER) $(OSXIMAGE)
 
@@ -320,6 +330,7 @@ help:
 	@echo ""
 	@echo "OPTIONS:"
 	@echo "   SDLPDCURSES=Y - compile with PDCurses for SDL2 (instead of ncurses)"
+	@echo "   WINCONPDCURSES=Y - compile with PDCurses for the Windows console"
 	@echo "   SETGID=Y      - compile for system-wide installations on *nix platforms"
 	@echo ""
 	@echo "TARGETS:"

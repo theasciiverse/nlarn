@@ -11,7 +11,9 @@
 # (-musl triples). macOS builds against Homebrew's glib and ncurses and
 # bundles their dylibs beside the binary with dylibbundler (as upstream's
 # macOS build does); a macOS failure does not hold back the release.
-# No Windows build: NLarn on Windows needs the SDL window, not a terminal.
+# Windows builds in MSYS2 (UCRT64 for x86-64, CLANGARM64 for ARM64) with
+# PDCurses' console port (WINCONPDCURSES=Y) and ships the MSYS2 DLLs it
+# needs beside nlarn.exe.
 
 name: release
 
@@ -105,9 +107,54 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*
 
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, runner: windows-2025, msystem: UCRT64, pkg: ucrt-x86_64, cc: gcc }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm, msystem: CLANGARM64, pkg: clang-aarch64, cc: clang }
+    runs-on: ${{ matrix.runner }}
+    # ARM64 is a bonus: its failure does not hold back the release
+    continue-on-error: ${{ matrix.msystem == 'CLANGARM64' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+          submodules: true
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: false
+          install: >-
+            git make zip
+            mingw-w64-${{ matrix.pkg }}-${{ matrix.cc }}
+            mingw-w64-${{ matrix.pkg }}-pkgconf
+            mingw-w64-${{ matrix.pkg }}-glib2
+            mingw-w64-${{ matrix.pkg }}-zlib
+            mingw-w64-${{ matrix.pkg }}-gettext-tools
+
+      - name: Build and package
+        run: |
+          export CC=${{ matrix.cc }}
+          WINCONPDCURSES=Y asciiverse/build.sh
+          ls -l out
+          asciiverse/package.sh ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
   release:
-    needs: [linux, macos]
-    if: ${{ !cancelled() && needs.linux.result == 'success' }}
+    needs: [linux, macos, windows]
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
